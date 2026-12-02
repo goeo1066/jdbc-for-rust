@@ -95,6 +95,18 @@ fn cassandra_scalar_values_keyspace_and_transaction_capability() {
     assert!(
         matches!(page, QueryResult::Rows { page, .. } if page.rows.len() == 1 && page.limit_reached && !page.has_more)
     );
+    let oversized = session
+        .execute(
+            "SELECT label FROM notes WHERE id = ?",
+            &params[..1],
+            ExecuteOptions {
+                max_cell_bytes: 8,
+                ..options.clone()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(oversized.kind, ErrorKind::ValueTooLarge);
+    assert_eq!(session.state().connection, ConnectionState::Ready);
     let tables = session
         .metadata(
             MetadataRequest::Tables {
