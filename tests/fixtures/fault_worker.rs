@@ -64,6 +64,11 @@ fn main() {
         }
     ));
     let id = read_id();
+    if mode == "connect_error_ready" {
+        send(&format!(r#"{{"version":1,"id":"{id}","ok":false,"error":{{"kind":"database","message":"fixture identity mismatch","operation_id":"{id}","sql_state":"99999","vendor_code":17999,"session_state":{{"connection":"ready","transaction":"auto_commit"}},"outcome_known":true}},"session_state":{{"connection":"ready","transaction":"auto_commit"}}}}"#));
+        hang();
+        return;
+    }
     let keys = [
         "transactions",
         "cancellation",

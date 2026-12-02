@@ -288,3 +288,18 @@ fn worker_has_no_console_and_retains_ipc() {
     session.cancellation_handle().force_close().unwrap();
     fixture.assert_reaped();
 }
+
+#[test]
+fn failed_connect_reports_reaped_state_with_original_sql_error() {
+    let fixture = Fixture::new("connect_error_ready");
+    let error = match fixture.connect() {
+        Ok(_) => panic!("failed connect returned a Session"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::Database);
+    assert_eq!(error.sql_state.as_deref(), Some("99999"));
+    assert_eq!(error.vendor_code, Some(17999));
+    assert_eq!(error.session_state.connection, ConnectionState::Broken);
+    assert_eq!(error.session_state.transaction, TransactionState::Unknown);
+    fixture.assert_reaped();
+}

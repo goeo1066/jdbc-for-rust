@@ -172,3 +172,11 @@ check clean cancellation, while the supervisor remains a separate safety bound.
 define server-DN matching independently of trust anchors. Test each negative
 condition separately; a trusted connection alone proves neither negative case.
 This extension retains phase1 goals and phase2 resource/security boundaries.
+
+Actual19c TCPS runs46938925823 and46940124119 completed the sleep despite
+cancellation, while26ai TCP cancellation succeeded. The next19c fixture checks
+the documented `oracle.net.disableOob=true` option explicitly; this is an
+endpoint-profile experiment, not a global product default or a promise of success.
+[OracleConnection network properties](https://docs.oracle.com/en/database/oracle/oracle-database/26/jajdb/oracle/jdbc/OracleConnection.html).
+Cancellation, timeout and forced-close checks are independent tests so a failure
+in one cannot hide evidence for the other two.

@@ -629,7 +629,20 @@ impl Session {
             max_frame: runtime.max_frame_bytes,
             dialect,
         };
-        let response=session.shared.request("connect",json!({"driver_jars":jars,"driver_class":driver.class_name,"url":options.url,"properties":options.properties,"connect_timeout_ms":duration_ms(options.connect_timeout)?}),options.connect_timeout)?;
+        let response = match session.shared.request(
+            "connect",
+            json!({"driver_jars":jars,"driver_class":driver.class_name,"url":options.url,"properties":options.properties,"connect_timeout_ms":duration_ms(options.connect_timeout)?}),
+            options.connect_timeout,
+        ) {
+            Ok(response) => response,
+            Err(mut error) => {
+                // No Session escapes a failed connect. Reflect the actual supervisor
+                // teardown even when the driver uses a non-08 SQLState for TLS errors.
+                let _ = session.shared.force_close();
+                error.session_state = session.state();
+                return Err(error);
+            }
+        };
         session.capabilities =
             serde_json::from_value(response.get("capabilities").cloned().unwrap_or(json!({})))
                 .map_err(|_| {

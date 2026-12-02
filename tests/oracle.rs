@@ -45,6 +45,9 @@ fn connect_at(url: String, overrides: BTreeMap<String, String>) -> Result<Sessio
         properties.insert("oracle.net.wallet_location".into(), pem_uri);
         properties.insert("oracle.net.ssl_server_dn_match".into(), "true".into());
     }
+    if env::var("JDBC_TEST_ORACLE_DISABLE_OOB").as_deref() == Ok("true") {
+        properties.insert("oracle.net.disableOob".into(), "true".into());
+    }
     properties.extend(overrides);
     if properties
         .get("oracle.net.ssl_server_cert_dn")
@@ -336,7 +339,7 @@ fn oracle_unicode_raw_blob_bindings_pages_and_error_reuse() {
 
 #[test]
 #[ignore = "requires fixture JDBC_TEST_SLEEP function"]
-fn oracle_cancel_timeout_reuse_and_forced_uncertainty() {
+fn oracle_cancel_and_reuse() {
     let mut s = connect();
     let cancel = s.cancellation_handle();
     let handle = std::thread::spawn(move || {
@@ -353,7 +356,7 @@ fn oracle_cancel_timeout_reuse_and_forced_uncertainty() {
             },
         )
         .unwrap_err();
-    handle.join().unwrap();
+    assert_eq!(handle.join().unwrap().status, CancelStatus::Requested);
     eprintln!(
         "oracle explicit cancel: kind={:?} state={:?} vendor={:?}",
         error.kind, error.sql_state, error.vendor_code
@@ -366,6 +369,13 @@ fn oracle_cancel_timeout_reuse_and_forced_uncertainty() {
         rows(&mut s, "SELECT 1 FROM dual")[0][0],
         Value::Decimal("1".into())
     );
+    s.close(ClosePolicy::RollbackPending).unwrap();
+}
+
+#[test]
+#[ignore = "requires fixture JDBC_TEST_SLEEP function"]
+fn oracle_timeout_and_reuse() {
+    let mut s = connect();
     let error = s
         .execute(
             "SELECT JDBC_TEST_SLEEP(8) FROM dual",
@@ -387,6 +397,13 @@ fn oracle_cancel_timeout_reuse_and_forced_uncertainty() {
         rows(&mut s, "SELECT 1 FROM dual")[0][0],
         Value::Decimal("1".into())
     );
+    s.close(ClosePolicy::RollbackPending).unwrap();
+}
+
+#[test]
+#[ignore = "requires fixture JDBC_TEST_SLEEP function"]
+fn oracle_forced_close_reports_uncertain_outcome() {
+    let mut s = connect();
     let cancel = s.cancellation_handle();
     let handle = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(500));
