@@ -36,6 +36,19 @@ fn canonical_java_worker_and_long_unicode_driver_paths() {
     let driver = directory.join("driver 한글.jar");
     fs::copy(env::var("JDBC_TEST_DRIVER_JAR").unwrap(), &driver).unwrap();
     assert!(driver.to_string_lossy().len() > 260);
+    // No connection payload or credentials: diagnose launcher/JAR failures before
+    // the production worker intentionally suppresses stderr.
+    let probe = std::process::Command::new(env::var("JDBC_TEST_JAVA").unwrap())
+        .arg("-jar")
+        .arg(&worker)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "Unicode worker launch probe failed: {}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
     let properties = BTreeMap::from([
         ("user".into(), env::var("JDBC_TEST_USER").unwrap()),
         ("password".into(), env::var("JDBC_TEST_PASSWORD").unwrap()),
