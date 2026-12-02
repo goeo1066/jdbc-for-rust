@@ -259,3 +259,11 @@ PostgreSQL native JDBC timer는 사용자취소와 같은 SQLState57014를 사�
 ## Cassandra JDBC profile
 
 Use the existing per-session Java 17 worker, Generic single-statement parser and the unmodified ING JDBC bundle. Configure the driver class, local data center and keyspace on connection. Verify the driver reports Cassandra before advertising any adapter-specific capabilities. Attempting to enter an unsupported transaction mode must leave the session in auto-commit. Exercise startup with the reduced Java runtime used in distribution.
+
+The ING 5.0.5 `getCharacterStream` implementation calls `getBytes`, requesting a
+ByteBuffer codec for CQL TEXT and failing even on `system.local.release_version`.
+Only the identified Cassandra product + ING driver uses `getString` for JDBC
+character types. The UTF-8 cell budget and page/frame limits still apply before
+IPC publication. The scalar may be materialized inside the driver first; the
+worker heap ceiling is the isolation limit, not an individual-cell streaming
+guarantee. No generic object-to-string fallback is introduced.

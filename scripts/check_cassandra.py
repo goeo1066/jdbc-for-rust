@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Run scalar CQL on a disposable loopback-only Cassandra node and the reduced JRE."""
+import hashlib
 import json
+import platform
 import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
 from package_runtime import MODULES, download
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +22,9 @@ DIGEST = "2b34fa087d0b5fc22f4456fa14e73ac6a17cb4f6a902d8a1844180444adacbaa"
 
 
 def main():
+    source_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    worker_sha = hashlib.sha256((ROOT / "target/worker/jdbc-worker.jar").read_bytes()).hexdigest()
+    started = time.monotonic()
     name = "jdbc-cassandra-" + secrets.token_hex(8)
     jdk = Path(os.environ["JAVA_HOME"])
     with tempfile.TemporaryDirectory(prefix="cql-jdbc-") as directory:
@@ -58,7 +65,11 @@ def main():
             subprocess.run(["docker", "rm", "-f", name], check=False, stdout=subprocess.DEVNULL)
     output = ROOT / "target/platform-evidence/cassandra-linux-x64.json"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps({"server": "Apache Cassandra 5.0.9", "image": IMAGE,
+    output.write_text(json.dumps({"source_sha": source_sha, "worker_sha256": worker_sha,
+                                 "host": platform.platform(), "java_modules": MODULES,
+                                 "java_version": subprocess.run([jdk / "bin/java", "-version"],
+                                     capture_output=True, text=True, check=True).stderr.splitlines()[0],
+                                 "elapsed_seconds": round(time.monotonic() - started, 3), "server": "Apache Cassandra 5.0.9", "image": IMAGE,
                                  "driver": VERSION, "driver_sha256": DIGEST, "reduced_java_17": "pass",
                                  "scalar_cql": "pass", "manual_transactions": "unsupported",
                                  "production_authentication_and_tls": "not_run"}, indent=2) + "\n")

@@ -63,10 +63,17 @@ fn cassandra_scalar_values_keyspace_and_transaction_capability() {
             scale_or_length: 0,
             type_name: None,
         },
+        Parameter {
+            index: 4,
+            value: Value::Null,
+            sql_type: 12,
+            scale_or_length: 0,
+            type_name: None,
+        },
     ];
     session
         .execute(
-            "INSERT INTO notes (id, label, amount) VALUES (?, ?, ?)",
+            "INSERT INTO notes (id, label, amount, missing) VALUES (?, ?, ?, ?)",
             &params,
             options.clone(),
         )
@@ -95,6 +102,29 @@ fn cassandra_scalar_values_keyspace_and_transaction_capability() {
     assert!(
         matches!(page, QueryResult::Rows { page, .. } if page.rows.len() == 1 && page.limit_reached && !page.has_more)
     );
+    let paged = session
+        .execute(
+            "SELECT id FROM notes",
+            &[],
+            ExecuteOptions {
+                page_rows: 1,
+                row_limit: 10,
+                ..options.clone()
+            },
+        )
+        .unwrap();
+    let QueryResult::Rows {
+        result_id, page, ..
+    } = paged
+    else {
+        panic!("expected rows")
+    };
+    assert_eq!(page.rows.len(), 1);
+    assert!(page.has_more);
+    let next = session.fetch(result_id, 1).unwrap();
+    assert_eq!(next.rows.len(), 1);
+    assert!(!next.has_more);
+    assert!(!next.limit_reached);
     let oversized = session
         .execute(
             "SELECT label FROM notes WHERE id = ?",

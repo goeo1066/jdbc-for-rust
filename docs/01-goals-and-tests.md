@@ -167,3 +167,5 @@ ManualFailed는 명시 rollback 전 일반execute/metadata/commit/auto-commit설
 ## Optional wide-column compatibility
 
 Exercise a user-registered Cassandra JDBC full bundle against one disposable Apache Cassandra 5.0 node. Read a known keyspace and real server version. Verify prepared scalar values, null, exact BIGINT, a bounded page, metadata and the lack of manual transaction support. Record the client OS, JDK and versions. A passing result qualifies only this subset of CQL.
+
+Acceptance explicitly binds SQL NULL, checks a second page, distinguishes row-limit exhaustion, and verifies oversized UTF-8 text rejection followed by metadata reuse. Driver streaming is not inferred from these paging checks.

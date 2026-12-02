@@ -162,3 +162,10 @@ R15/R28 SQLite 실제실패후INSERT→commit 재현으로 rollback-required상�
 ## Wide-column database review
 
 The [ING Cassandra JDBC driver](https://github.com/ing-bank/cassandra-jdbc-wrapper) documents Java 17 and its CQL connection URL. The [DBeaver Cassandra documentation](https://github.com/dbeaver/dbeaver/wiki/Cassandra) distinguishes schema browsing and CQL execution. The compatibility target uses these two functions and the existing JDBC API. Use a local disposable node from the [Apache project](https://cassandra.apache.org/doc/latest/cassandra/installing/installing.html) for acceptance. General CQL batches, collections, TLS and multi-node operation each need a separate test.
+
+The pinned 5.0.5 [CassandraResultSet source](https://github.com/ing-bank/cassandra-jdbc-wrapper/blob/v5.0.5/src/main/java/com/ing/data/cassandra/jdbc/CassandraResultSet.java)
+implements character streams through the binary getter. Actual run
+[46935116099](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935116099)
+confirmed the TEXT/ByteBuffer codec mismatch after successful reduced-JRE
+connection. The narrow scalar-text adapter retains returned-cell byte budgets;
+its acceptance includes an oversized UTF-8 text error followed by metadata reuse.
