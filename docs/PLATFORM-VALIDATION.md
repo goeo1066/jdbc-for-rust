@@ -64,3 +64,19 @@ relocates the entire Java runtime under a Unicode/space path. UNC prefix mapping
 has unit coverage; an actual network SMB share is not certified by that test.
 Java17 remains responsible for converting long ordinary paths to its own native
 Windows representation; unsupported device-path forms are not advertised.
+
+### Alpha Windows runtime installation limitation
+
+Actual native run46934935944 at38c3d13 confirmed that the pinned Java17 launcher
+cannot locate java.dll when the runtime itself is installed in a path containing
+characters outside the runner ANSI code page. The alpha therefore requires an
+ASCII application/runtime installation folder, e.g. `C:\Apps\DBWorkbench` (spaces
+are supported). The runtime rejects a non-ASCII executable path before connecting
+to a database and explains relocation. Do not rename the Windows account, DB
+files, or JDBC driver JARs. Their Unicode paths are separately exercised.
+
+Native packaging now gates a fresh ASCII/space installation with no system Java
+and an actual TLS SELECT. A separate Unicode-runtime probe records
+`unsupported_observed_failure`; it is not counted as a successful Unicode install.
+macOS retains the full Unicode relocation gate. A future wide-aware jpackage
+worker launcher needs a separate API design for dynamic heap/frame arguments.

@@ -18,7 +18,7 @@ def verify(source, environment=None):
     suffix = '.exe' if os.name == 'nt' else ''
     with tempfile.TemporaryDirectory(prefix='jdbc-package-') as temporary:
         scratch = Path(temporary)
-        moved = scratch / '이동한 JDBC bundle with spaces'
+        moved = scratch / ('JDBC bundle with spaces' if os.name == 'nt' else '이동한 JDBC bundle with spaces')
         shutil.copytree(source, moved)
         cwd = scratch / 'empty working directory'
         cwd.mkdir()
@@ -49,6 +49,14 @@ def verify(source, environment=None):
         probe = subprocess.run([env['JDBC_TEST_JAVA'], '-jar', 'jdbc-worker.jar'], env=probe_env, cwd=moved/'worker', stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         if probe.returncode:
             raise RuntimeError(f'Relocated worker failed before JDBC: {probe.stderr[-2000:]}')
+        unicode_runtime = {'status': 'pass'}
+        if os.name == 'nt':
+            unicode_copy = scratch / '한글 runtime installation'
+            shutil.copytree(moved/'runtime', unicode_copy)
+            unsupported = subprocess.run([str(unicode_copy/'bin'/'java.exe'), '-version'], env=probe_env, cwd=cwd, capture_output=True, text=True, timeout=30)
+            if unsupported.returncode == 0:
+                raise RuntimeError('Pinned Java Unicode launcher limitation no longer reproduces; review the support policy before changing this gate')
+            unicode_runtime = {'status': 'unsupported_observed_failure', 'exit_code': unsupported.returncode, 'reason': 'Pinned Java17 launcher cannot locate its DLLs under this Unicode path', 'remedy': 'Move only the extracted application to an ASCII installation folder; keep DB, driver, and profile paths unchanged'}
         smoke = moved / 'bin' / f'jdbc-smoke{suffix}'
         if not smoke.is_file():
             raise RuntimeError('Package must contain the compiled Rust jdbc-smoke executable')
@@ -58,7 +66,7 @@ def verify(source, environment=None):
             raise RuntimeError(f'Packaged Rust JDBC smoke failed (exit {result.returncode}); credentials/driver diagnostics withheld')
         if marker.exists():
             raise RuntimeError('Package attempted to invoke system Java')
-        return {'inventory': 'pass', 'relocated_unicode_path': 'pass', 'empty_cwd': 'pass', 'without_system_java': 'pass', 'rust_jdbc_select_one': 'pass', 'target': manifest['target'], 'java_version': manifest['java_version'], 'clean_machine_test': 'not_run', 'signing': manifest['signing']}
+        return {'inventory': 'pass', 'relocated_path_with_spaces': 'pass', 'unicode_runtime_path': unicode_runtime, 'empty_cwd': 'pass', 'without_system_java': 'pass', 'rust_jdbc_select_one': 'pass', 'target': manifest['target'], 'java_version': manifest['java_version'], 'clean_machine_test': 'not_run', 'signing': manifest['signing']}
 
 
 if __name__ == '__main__':

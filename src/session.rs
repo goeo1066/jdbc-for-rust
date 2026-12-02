@@ -378,6 +378,13 @@ impl Session {
             runtime.java_path.clone()
         };
         #[cfg(windows)]
+        if !java_executable.as_os_str().as_encoded_bytes().is_ascii() {
+            return Err(Error::new(
+                ErrorKind::InvalidArgument,
+                "This alpha's Java 17 launcher cannot reliably start from a non-ASCII installation folder on Windows. Move the extracted application folder to C:\\Apps\\DBWorkbench (spaces are supported). Database files, driver JARs, and your Windows account name do not need to change.",
+            ));
+        }
+        #[cfg(windows)]
         let worker_cwd_needed = !worker_jar.is_ascii() || worker_jar.encode_utf16().count() >= 260;
         #[cfg(windows)]
         let worker_argument = {
