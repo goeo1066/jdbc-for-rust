@@ -271,3 +271,20 @@ character types. The UTF-8 cell budget and page/frame limits still apply before
 IPC publication. The scalar may be materialized inside the driver first; the
 worker heap ceiling is the isolation limit, not an individual-cell streaming
 guarantee. No generic object-to-string fallback is introduced.
+
+## Windows alpha 경로 경계 보정
+
+1단계 R02/T02 alpha 예외를 세 경계로 구현한다. Java executable은 Windows
+ASCII 설치 경로를 요구하고 비ASCII이면 연결 전에 relocation 오류를 반환한다.
+worker는 ASCII basename `jdbc-worker.jar`를 사용한다. Unicode 또는 긴 부모
+경로에서는 OS wide child cwd와 상대 basename으로 Java17 ANSI argv 변환을
+피하고, 일반 ASCII 경로에서는 원래 cwd를 보존한다. driver JAR는 canonical
+Windows prefix를 Java NIO 형태로 정규화한 뒤 UTF-8 JSON으로 전달하므로
+Unicode basename과 긴 경로를 별도로 실제 검증한다.
+
+child cwd를 바꿔야 하는 경우 plain relative SQLite 파일명은 원래 cwd 기준
+절대화한다. `:memory:`는 유지하고 모호한 상대 `file:` URI는 명시적으로
+거부한다. 드라이버 고유 파일 property는 절대 경로를 사용해야 한다. 프로세스
+명령 인자에 비밀번호를 넣지 않으며, stderr 보호와 CREATE_NO_WINDOW를 유지한다.
+8.3 short-name이나 unsafe FFI에 의존하지 않는다. UI가 설치 위치를 사전
+안내하는 것과 SDK가 부적합 위치를 거부하는 것은 각각 별도 책임이다.

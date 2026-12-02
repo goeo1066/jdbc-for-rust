@@ -173,3 +173,20 @@ implements character streams through the binary getter. Actual run
 confirmed the TEXT/ByteBuffer codec mismatch after successful reduced-JRE
 connection. The narrow scalar-text adapter retains returned-cell byte budgets;
 its acceptance includes an oversized UTF-8 text error followed by metadata reuse.
+
+## Windows alpha 경로 기획 재검토
+
+1단계 R02/T02→2단계 경로 경계→실제 native 결과를 순서대로 재대조했다.
+Command의 wide API 사용만으로 Java17 내부 ANSI argument/DLL lookup까지
+Unicode-safe하다고 본 초기 가정은 기획상의 오류였다.
+[실측 실패46934935944](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46934935944)와
+[범위 보정 후 양 OS 성공46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583)를
+분리한다. Windows runtime Unicode 실패는 계속 실패/제약으로 기록하며,
+ASCII+공백 설치 성공과 Unicode DB/JAR 성공을 합쳐 전체 Unicode 설치 성공으로
+표기하지 않는다. macOS 전체 Unicode 이동 gate는 유지했다.
+
+[Microsoft short-path 문서](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getshortpathnamew)는
+NTFS에서도 short-name이 없을 수 있음을 명시하므로 한국어 계정 지원을 8.3
+별칭에 의존시키지 않는다. 후속 wide-aware launcher는 동적 heap/frame 인자,
+DB별 상대경로 및 resource 발견 계약을 다시 설계/검증한 뒤 범위를 확대한다.
+서명·clean-host·IME는 이 보정으로 통과 처리하지 않는다.

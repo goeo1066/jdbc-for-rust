@@ -173,3 +173,16 @@ ManualFailed는 명시 rollback 전 일반execute/metadata/commit/auto-commit설
 Exercise a user-registered Cassandra JDBC full bundle against one disposable Apache Cassandra 5.0 node. Read a known keyspace and real server version. Verify prepared scalar values, null, exact BIGINT, a bounded page, metadata and the lack of manual transaction support. Record the client OS, JDK and versions. A passing result qualifies only this subset of CQL.
 
 Acceptance explicitly binds SQL NULL, checks a second page, distinguishes row-limit exhaustion, and verifies oversized UTF-8 text rejection followed by metadata reuse. Driver streaming is not inferred from these paging checks.
+
+## 플랫폼 alpha 범위 보정 — Windows Java17 설치 경로
+
+R02/T02의 두 native OS 실행 의무는 유지한다. 다만 실제
+[실패46934935944](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46934935944)에서
+Windows Java17 자체가 한글 runtime 설치 경로의 java.dll을 찾지 못했다.
+따라서 이 alpha는 ASCII 애플리케이션/runtime 설치 폴더(공백 허용)를
+필수 성공 gate로 삼고, 한글 runtime 경로는 독립된 예상 제약 시험에서
+`unsupported_observed_failure`로 기록한다. 이는 Unicode 설치 성공이 아니다.
+계정명, DB파일, driver JAR, 상태파일의 Unicode 이름은 변경하지 않으며
+각각 별도 실제 시험을 유지한다. 제품은 DB 연결 전에 설치 폴더만 옮기라는
+안내를 표시한다. macOS 전체 Unicode 설치 시험은 계속 필수다.
+이 예외는 alpha 한정 기획 수정이며 wide-aware launcher 설계가 후속 목표다.
