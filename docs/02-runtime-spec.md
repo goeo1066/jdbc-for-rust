@@ -208,3 +208,15 @@ release branch는 feature freeze 후 전체 matrix를 통과하고 main에 merge
 `docs/VALIDATION.md`는 R01..R30 각각 구현 상태, test ID, 실행 명령, host, 날짜, commit, evidence, 결함/다음 조치를 기록한다. `docs/COMPATIBILITY.md`는 DB/JAR/JRE/OS/capability 행을 가진다. PASS는 실제 실행된 검증에만 쓴다. CI workflow가 존재하지만 실행되지 않았으면 Pending이다. Windows runner 없이 macOS에서 cross compile만 했다면 Windows 동작은 미검증이다.
 
 기획과 코드가 다르면 먼저 어느 쪽이 잘못됐는지 판정한다. 예를 들어 auto-commit에서 fetch size만 설정하고 bounded memory라 주장한 경우 기획·개발 둘 다 수정해야 한다. 드라이버가 cancel을 지원하지 않는데 UI가 완료로 바꾸면 개발 결함이다. 테스트용 fake worker만 성공한 경우 실제 JDBC gate 미달이다. 각 결함은 목표→설계→공식 참고 순서로 재검토 후 새 개발 지시를 낸다.
+
+## 16. 여러 DB adapter 설계 — 기준선 0.2
+
+`Session::connect`는 정상 `jdbc:` URL과 사용자가 지정한 driver class/JAR를 허용한다. JDBC URL prefix에서 PostgreSql/SQLite/Oracle/Generic dialect를 판별한다. transport protocol과 기존 ConnectOptions/ExecuteOptions/Value는 유지한다. `SqlDialect`, `SqlDialect::from_jdbc_url`, `validate_statement(sql,dialect)`, `Session::dialect()`는 additive API다. 기존 `validate_single_statement(sql)`은 PostgreSQL helper로 남겨 consumer 호환성을 지킨다.
+
+실행 시 해당 dialect parser로 exactly-one을 검증한다. JDBC `?` bind와 PostgreSQL `??` operator escaping은 PostgreSQL validation token stream에만 적용하며 실제 SQL을 재작성하지 않는다. Oracle parser는 Oracle SQL을 대상으로 하고 PL/SQL block·CALL은 초기 미지원이다. Generic은 다른 JDBC driver의 연결을 허용하지만 SQL parser가 지원하는 단일 SQL만 실행한다. Cypher·Gremlin·Mongo query language는 generic SQL과 같다고 취급하지 않는다. 실제 검증된 query-language adapter가 생길 때 별도 정책을 추가한다.
+
+worker는 DB product name을 확인한 후 vendor별 옵션을 적용한다. PostgreSQL connectTimeout/loginTimeout property를 Oracle/SQLite에 강제로 넣지 않는다. 외부 process watchdog은 모든 vendor에 적용된다. Oracle 전용 timeout property는 공식 JDBC 기준과 테스트 후 매핑한다. 미지원 setFetchSize/setQueryTimeout이 나오면 조용히 무시하지 않고 capability 및 오류로 알려준다.
+
+SQLite Xerial driver는 native library를 JAR에서 추출하므로 두 target의 native 포함 여부와 writable temporary directory를 검증한다. 프로세스 격리는 네이티브 driver crash에도 UI가 종료되지 않는 경계다. driver가 보고하는 JDBC INTEGER와 실제 64-bit SQLite integer 값의 차이를 처리하여 i64가 i32로 잘리지 않게 한다. BLOB/CLOB은 제한된 stream으로 읽는다. 저장된 REAL과 TEXT를 동일 Decimal로 위장하지 않는다.
+
+Oracle/Generic metadata capability는 driver metadata 결과와 실제 테스트를 구분한다. driver가 connection을 열 수 있다는 사실만으로 해당 DB의 모든 기능을 Supported로 바꾸지 않는다. 지원표는 product·server major·JAR SHA·JRE·OS·기능의 교차 조합이며 PostgreSQL10..최신도 각 major 행으로 관리한다.

@@ -132,3 +132,17 @@ Windows는 `.exe`, classpath separator, Unicode path, 실행 중 파일 잠금, 
 실패마다 requirement ID, 재현 명령, expected/actual, 증거 파일, 원인 분류, 담당, 재시험을 기록한다. 설계가 모순되거나 목표를 증명할 수 없으면 **계획 결함**으로 분류하고 1→2→3을 수정한 다음 코드 지시를 낸다. 설계와 검증법이 적절한데 코드가 따르지 않으면 **개발 결함**으로 4를 반복한다. 환경 부재는 **검증 대기**로 기록하며 완료로 바꾸지 않는다. 목표를 못 맞춘다는 이유만으로 기준을 조용히 낮추지 않는다.
 
 검토자는 메인 에이전트다. 하위 에이전트 간 API·코드 충돌은 메인이 중재한다. 기능별 agent가 worktree에서 작업하고 테스트 결과·commit·미해결점을 전달한다. 메인은 실제 diff와 테스트를 검토한 뒤 develop로 통합한다.
+
+## 9. 범위 확장 기준선 0.2 — 여러 JDBC 드라이버 재사용
+
+2026-12-03 추가 사용자 요구: PostgreSQL 10부터 최신 버전, Oracle 19c/26ai, SQLite, 가능한 NoSQL/GraphDB를 대상으로 한다. 이는 기존 PostgreSQL 우선 구현 순서는 유지하되 PostgreSQL만 연결 가능한 제품 제한을 제거하는 요청이다. transport/JVM/값/수명은 공통으로 유지하고 SQL dialect·vendor capability·검증 조합을 분리한다. 0.1 문서의 “초기 PostgreSQL 한정”은 최초 검증 기준이라는 뜻으로 갱신하며 전체 제품 범위 제한으로 적용하지 않는다.
+
+| ID | 목표 | 테스트 | 합격 조건 |
+|---|---|---|---|
+| R31 | 공통 JDBC transport와 dialect 분리 | T31 | PG/SQLite/Oracle/generic JDBC URL별 dialect, 단일문장 guard, 기존 PG 회귀 통과 |
+| R32 | SQLite 파일 DB 실제 실행 | T32 | Xerial 고정 JAR로 macOS/Windows 연결·조회·64-bit정수·TEXT·BLOB·NULL·paging·tx·metadata·close 검증 |
+| R33 | Oracle 19c/26ai 지원 준비 | T33 | Thin URL과 Oracle dialect, 라이선스·JAR·DB버전 matrix; 실제 서버 부재는 Pending이며 지원 PASS 금지 |
+| R34 | PostgreSQL 10..최신 버전 matrix | T34 | DB major별 연결/타입/tx/cancel/metadata/TLS evidence, 한 버전 성공을 전체로 일반화하지 않음 |
+| R35 | NoSQL/GraphDB JDBC 확장 | T35 | JAR+class+URL 등록 허용, capability Unknown과 SQL/query-language 범위 명시; 실제 driver/DB 없으면 Experimental |
+
+SQLite는 동적 타입·NUMERIC affinity·날짜 storage 규칙이 PostgreSQL과 다르다. DB 자체가 REAL로 저장한 값을 원래 arbitrary-precision decimal이라고 주장하지 않는다. 정확한 decimal 원문이 필요한 경우 TEXT storage와 명시적인 앱 타입 계약을 사용한다. Oracle 특수타입·PL/SQL·Graph query language는 개별 adapter 검증 전 지원 완료로 표시하지 않는다.

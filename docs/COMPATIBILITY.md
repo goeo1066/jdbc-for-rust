@@ -1,0 +1,57 @@
+# Compatibility matrix
+
+Recorded 2026-12-03. A driver loading successfully is not evidence that all of its
+features work. `PASS` below applies only to the named local host and actual test
+cases. Native Windows CI and additional server versions are tracked separately.
+
+## Verified local combinations
+
+Host: macOS aarch64, Rust 1.98.1. Current repeat tests use Temurin
+17.0.21+2; the initial PostgreSQL bring-up used Corretto 17.0.16.
+
+| Database / driver | Connect, query, bind | Types | Tx | Metadata | Cancel/deadline | TLS | Windows x64 |
+|---|---|---|---|---|---|---|---|
+| PostgreSQL 19 / pgJDBC 42.7.13 | PASS | PASS listed scalar set | PASS independent observer | PASS schemas/columns fixture; broader inventory pending | PASS pg_sleep cancel, JDBC timer, force close | PASS verify-full, wrong CA/hostname rejection | Pending native evidence |
+| SQLite 3.54.1 / Xerial 3.54.1.0 | PASS file DB | PASS i64/Text/BLOB/NULL, SQLite storage semantics | PASS observer commit/rollback | PASS tables/columns/PK | PASS CPU recursive query cancel and worker timer; race/reuse test | Not applicable to local file | Pending native evidence |
+| PostgreSQL 10–18 | Planned matrix | Pending each server major | Pending | Pending | Pending | Pending | Pending |
+| Oracle 19c / selected Thin JAR | Grammar/transport available, server untested | Pending | Pending | Pending | Pending | Pending TCPS | Pending |
+| Oracle 26ai / selected Thin JAR | Grammar/transport available, server untested | Pending | Pending | Pending | Pending | Pending TCPS | Pending |
+| Other JDBC / NoSQL / GraphDB | Experimental registration/connection | Unknown | Unknown | Unknown | Unknown | Unknown | Unknown |
+
+PostgreSQL scalar coverage: SQL NULL, empty text, Korean/emoji, i64 min/max,
+38+ significant decimal digits/scale, boolean, date, time, timestamp,
+timestamp-with-timezone and binary bytes. SQLState/vendor code are preserved.
+SQLite NUMERIC/REAL affinity can change original decimal precision inside the DB;
+that is not reported as lossless arbitrary-precision Decimal support. TEXT keeps
+original decimal strings when callers choose that storage strategy.
+
+Oracle grammar parsing is not proof of Oracle JDBC compatibility. Generic SQL
+parsing does not provide Cypher/Gremlin or every vendor query language. Supported
+syntax remains bounded by the selected parser version. No automatic SQL retry is
+performed when a worker/connection is lost.
+
+## Driver provenance
+
+| Artifact | SHA-256 | Distribution |
+|---|---|---|
+| pgJDBC 42.7.13 | `6e0e4cc2d8cae902084f8a2b18728b073a6fd9d1f87c9d8bff8f298c18185b93` | User-provided existing unmodified JAR; not committed |
+| Xerial SQLite JDBC 3.54.1.0 | `f8dce420a6016278497f4f0560f65602b9db858de141b541cf91a4644ebe4639` | Official Maven artifact, checksum verified; not committed |
+| Gson 2.15.0 | `96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d` | Worker dependency; build script pins checksum and copies Apache-2.0 license |
+
+## Important execution differences
+
+- PostgreSQL cursor streaming needs manual transactions, forward-only results
+  and positive fetch size. Auto-commit pages alone do not prove driver streaming.
+- pgJDBC reports timestamptz with a TIMESTAMP type code in the tested version;
+  the adapter also inspects the vendor type name to preserve timezone tagging.
+- SQLite JDBC INTEGER values are read without narrowing a 64-bit runtime value.
+  Its metadata NULL getters do not all set `wasNull` state, so a returned null
+  object is handled before consulting `wasNull`.
+- SQLite JDBC's timer alone is not treated as a general CPU-query deadline.
+  The worker schedules generation-checked `Statement.cancel` for execute/fetch,
+  and the independent Rust watchdog remains the final liveness boundary.
+- A page cap checks whether another row exists without decoding that out-of-cap
+  row. A large excluded cell cannot invalidate already permitted rows.
+- Result metadata and row values may differ for SQLite dynamic storage classes;
+  value tags preserve the retrieved value, while column metadata preserves the
+  driver's schema report.

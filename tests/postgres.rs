@@ -199,6 +199,17 @@ fn paging_caps_large_cell_and_session_ownership() {
         _ => panic!(),
     };
     s.rollback().unwrap();
+    let capped = ExecuteOptions {
+        page_rows: 1,
+        row_limit: 1,
+        max_cell_bytes: 16,
+        max_page_bytes: 1024,
+        ..ExecuteOptions::default()
+    };
+    match s.execute("SELECT CASE WHEN i=1 THEN 'ok' ELSE repeat('x',1000000) END FROM generate_series(1,2) AS i",&[],capped).unwrap(){
+        QueryResult::Rows{page,..}=>{assert_eq!(page.rows,vec![vec![Value::Text("ok".into())]]);assert!(page.limit_reached);},_=>panic!("rows expected")
+    }
+    s.rollback().unwrap();
     let tiny = ExecuteOptions {
         max_cell_bytes: 16,
         max_page_bytes: 1024,

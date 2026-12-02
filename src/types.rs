@@ -326,3 +326,50 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+
+/// SQL grammar adapter, separate from the availability of the JDBC transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlDialect {
+    PostgreSql,
+    SQLite,
+    Oracle,
+    Generic,
+}
+impl SqlDialect {
+    pub fn from_jdbc_url(url: &str) -> Self {
+        if url.starts_with("jdbc:postgresql:") {
+            Self::PostgreSql
+        } else if url.starts_with("jdbc:sqlite:") {
+            Self::SQLite
+        } else if url.starts_with("jdbc:oracle:") {
+            Self::Oracle
+        } else {
+            Self::Generic
+        }
+    }
+}
+
+#[cfg(test)]
+mod dialect_tests {
+    use super::*;
+    #[test]
+    fn jdbc_url_selects_only_grammar_not_support_claim() {
+        assert_eq!(
+            SqlDialect::from_jdbc_url("jdbc:postgresql://host/db"),
+            SqlDialect::PostgreSql
+        );
+        assert_eq!(
+            SqlDialect::from_jdbc_url("jdbc:sqlite:test.db"),
+            SqlDialect::SQLite
+        );
+        assert_eq!(
+            SqlDialect::from_jdbc_url("jdbc:oracle:thin:@host/service"),
+            SqlDialect::Oracle
+        );
+        assert_eq!(
+            SqlDialect::from_jdbc_url("jdbc:vendor:db"),
+            SqlDialect::Generic
+        );
+    }
+}

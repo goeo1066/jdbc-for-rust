@@ -1,7 +1,164 @@
-# jdbc-for-rust
+# JDBC for Rust
 
-Independent Rust project under active development. See `docs/` for the design, acceptance criteria and evidence.
+A Rust library that runs unmodified JDBC drivers in a supervised Java process.
+Each session owns one worker. A blocked or crashed driver can be terminated
+without taking down the application hosting this crate.
 
-Target platforms: macOS ARM64 and Windows x64. Platform support is a test gate, not inferred from compilation on another OS.
+This repository contains working PostgreSQL and SQLite integration paths and is
+still under validation. It is not yet a general compatibility guarantee for all
+JDBC drivers or a stable production release.
 
-No stable release is claimed until the acceptance review is complete.
+## Current scope
+
+- PostgreSQL: typed query/update results, prepared parameters, finite page/row
+  limits, metadata, manual transactions, cancellation, query deadlines and TLS.
+- SQLite: file-based Xerial JDBC connections, scalar/BLOB results, prepared
+  parameters, pagination, table/column/primary-key metadata, transactions,
+  cancellation and worker-enforced query deadlines.
+- Oracle 19c/26ai: Thin driver registration and Oracle SQL grammar routing are
+  available; real Oracle server compatibility remains unverified.
+- Other JDBC drivers: registration/connection uses the common bridge, with a
+  generic SQL grammar and unknown capabilities. Cypher, Gremlin and other
+  non-SQL query languages need dedicated adapters and are not promised.
+
+PostgreSQL 10 through the latest major version is a target matrix, not a claim
+that a test against one server proves every version. See
+[validation evidence](docs/VALIDATION.md) and [compatibility](docs/COMPATIBILITY.md).
+
+## Build
+
+Rust builds do not require Java or Maven:
+
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+Build the worker separately with a JDK 17 or newer:
+
+```sh
+python3 scripts/build-worker.py --java-home /absolute/path/to/jdk
+```
+
+The script downloads checksum-pinned Gson 2.15.0 from Maven Central and compiles
+Java 17 bytecode. Output is `target/worker/jdbc-worker.jar`, its `lib/` dependency,
+and license/version metadata. Driver JARs are provided explicitly by the caller.
+Packaged applications provide their own pinned runtime and do not need Java in
+PATH. `RuntimeConfig::default()` uses PATH only as a development convenience;
+release code should set absolute `java_path` and `worker_jar` values.
+
+## Rust API
+
+```rust,no_run
+use jdbc_for_rust::*;
+use std::{collections::BTreeMap, time::Duration};
+
+fn query(password: String) -> Result<()> {
+    let runtime = RuntimeConfig {
+        java_path: "/app/runtime/bin/java".into(),
+        worker_jar: "/app/worker/jdbc-worker.jar".into(),
+        ..RuntimeConfig::default()
+    };
+    let driver = DriverConfig {
+        jars: vec!["/drivers/postgresql.jar".into()],
+        class_name: "org.postgresql.Driver".into(),
+    };
+    let options = ConnectOptions {
+        url: "jdbc:postgresql://localhost/example".into(),
+        properties: BTreeMap::from([
+            ("user".into(), "example".into()),
+            ("password".into(), password),
+        ]),
+        connect_timeout: Duration::from_secs(10),
+    };
+    let mut session = Session::connect(runtime, driver, options)?;
+    match session.execute("SELECT 1", &[], ExecuteOptions::default())? {
+        QueryResult::Rows { page, .. } => assert_eq!(page.rows[0][0], Value::Int32(1)),
+        QueryResult::Update { .. } => unreachable!(),
+    }
+    session.close(ClosePolicy::RollbackPending)
+}
+```
+
+All ordinary methods block. Use a background thread in a desktop application.
+`cancellation_handle()` returns a separately usable `CancelHandle`; cancellation
+acknowledgement means a request was delivered, not that SQL definitely stopped.
+`force_close()` kills and reaps the worker and makes the session unusable. It
+never automatically replays SQL. An interrupted write can have an unknown DB
+outcome; verify it independently before deciding whether to retry.
+
+Result IDs belong to a specific session. Only one result is active per session;
+close or exhaust it before executing another operation or changing transaction
+state. `Drop` makes a bounded cleanup attempt and never commits. Explicitly
+commit or roll back manual transactions.
+
+## Data and limits
+
+Values preserve NULL versus empty text, 64-bit integers, decimal strings,
+temporal tags and binary bytes. The wire representation does not route bigint
+or decimal through floating-point JSON numbers. SQLite follows its own storage
+classes: NUMERIC affinity may store REAL, so arbitrary decimal precision is not
+promised where the database itself does not preserve it. Store decimal text as
+TEXT when exact original digits are required.
+
+Defaults: 200 rows/page, 10,000 total rows, 1 MiB/cell, 4 MiB/page and 8 MiB/frame.
+Limits are finite and invalid/overflowing options are rejected. A too-large cell
+is an explicit error, not silent truncation. `limit_reached` distinguishes a
+result cap from natural EOF. Large next-row values beyond the cap are not decoded.
+
+PostgreSQL driver streaming requires manual transactions, forward-only results
+and a positive fetch size. Auto-commit page delivery is bounded at the IPC layer,
+but does not guarantee the driver internally streams. The application owns any
+pages it retains. JVM heap limits are not total-process RSS guarantees.
+
+SQL is validated as exactly one statement using the selected grammar. Original
+SQL is sent unchanged. PostgreSQL JDBC `?` binds and `??` operator escapes are
+handled in validation tokens. CALL, COPY and raw transaction-control statements
+are currently rejected; use the explicit transaction APIs. Some vendor syntax
+may be rejected by the parser. SQLite PRAGMA string arguments should be quoted
+(e.g. `PRAGMA table_info('items')`). Oracle PL/SQL blocks and vendor-specific
+objects/LOB behavior require additional compatibility work.
+
+## Security boundary
+
+Connection properties are sent over the child's stdin, not argv or inherited
+credential environment variables. ConnectOptions Debug is redacted, and known
+property values are removed from returned error messages. No result/SQL log file
+is created by the library. Java strings and serialization buffers are ordinary
+process memory; complete secret zeroization is not promised.
+
+A driver JAR is executable code. Process supervision isolates failures and
+liveness, not access to the user's files or network. Only register trusted JARs.
+Use verified TLS settings appropriate for the selected driver; PostgreSQL
+`sslmode=verify-full` is the tested certificate/hostname-verification mode.
+
+## Tests and evidence
+
+Real integration tests are explicitly ignored by the default unit test command.
+They are not silently counted as passed when a DB is unavailable. Test setup and
+artifact versions are documented in [VALIDATION.md](docs/VALIDATION.md).
+
+`jdbc-smoke` runs SELECT 1 with `JDBC_TEST_*` variables. `jdbc-soak` exercises
+independent sessions, exact types, paging, transaction visibility, expected SQL
+errors, cancellation and worker recycling:
+
+```sh
+cargo run --bin jdbc-soak -- --duration-seconds 10800
+```
+
+The soak binary is for a disposable PostgreSQL test database and creates/drops
+its own uniquely named table. It reports only counts, elapsed time and control
+latency; external monitoring records RSS/process counts.
+
+## Development
+
+[Detailed goals](docs/01-goals-and-tests.md), [runtime specification](docs/02-runtime-spec.md),
+[reference review](docs/03-reference-review.md), and [API contract](docs/API-CONTRACT.md)
+track implementation and review. [CONTRIBUTING.md](CONTRIBUTING.md) describes
+main/develop and `codex/feature`, `codex/release`, `codex/hotfix` Gitflow branches.
+The earlier custom Rust JVM remains separately documented under
+[research](research/README.md); it is not the production backend.
+
+The Rust library is MIT licensed. Gson and runtime/driver distributions carry
+their own licenses. Product packaging must preserve their notices and provenance.
