@@ -9,6 +9,9 @@ fn connect() -> Session {
     connect_overrides(BTreeMap::new()).unwrap()
 }
 fn connect_overrides(overrides: BTreeMap<String, String>) -> Result<Session> {
+    connect_at(env::var("JDBC_TEST_ORACLE_URL").unwrap(), overrides)
+}
+fn connect_at(url: String, overrides: BTreeMap<String, String>) -> Result<Session> {
     let runtime = RuntimeConfig {
         java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
         worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
@@ -43,11 +46,17 @@ fn connect_overrides(overrides: BTreeMap<String, String>) -> Result<Session> {
         properties.insert("oracle.net.ssl_server_dn_match".into(), "true".into());
     }
     properties.extend(overrides);
+    if properties
+        .get("oracle.net.ssl_server_cert_dn")
+        .is_some_and(String::is_empty)
+    {
+        properties.remove("oracle.net.ssl_server_cert_dn");
+    }
     Session::connect(
         runtime,
         driver,
         ConnectOptions {
-            url: env::var("JDBC_TEST_ORACLE_URL").unwrap(),
+            url,
             properties,
             connect_timeout: Duration::from_secs(10),
         },
@@ -389,14 +398,28 @@ fn oracle_cancel_timeout_reuse_and_forced_uncertainty() {
 fn oracle_tcps_negative_trust_and_identity_are_rejected_and_redacted() {
     let wrong_store =
         env::var("JDBC_TEST_ORACLE_WRONG_TRUSTSTORE").expect("negative TLS fixture required");
-    for overrides in [
-        BTreeMap::from([("javax.net.ssl.trustStore".into(), wrong_store)]),
-        BTreeMap::from([(
-            "oracle.net.ssl_server_cert_dn".into(),
-            "CN=not-the-oracle-server.invalid".into(),
-        )]),
+    let url = env::var("JDBC_TEST_ORACLE_URL").unwrap();
+    assert!(url.contains("tcps://localhost:"));
+    for (target, overrides) in [
+        (
+            url.clone(),
+            BTreeMap::from([("javax.net.ssl.trustStore".into(), wrong_store)]),
+        ),
+        (
+            url.clone(),
+            BTreeMap::from([(
+                "oracle.net.ssl_server_cert_dn".into(),
+                "CN=not-the-oracle-server.invalid".into(),
+            )]),
+        ),
+        // The fixture certificate CN is localhost. Remove explicit full-DN matching
+        // so this case checks the actual hostname against the trusted certificate.
+        (
+            url.replace("tcps://localhost:", "tcps://127.0.0.1:"),
+            BTreeMap::from([("oracle.net.ssl_server_cert_dn".into(), String::new())]),
+        ),
     ] {
-        let error = match connect_overrides(overrides) {
+        let error = match connect_at(target, overrides) {
             Ok(mut s) => {
                 let _ = s.close(ClosePolicy::RollbackPending);
                 panic!("invalid TLS identity accepted")
