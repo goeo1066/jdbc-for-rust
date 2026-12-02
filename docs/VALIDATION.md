@@ -20,6 +20,8 @@ integration review, not inferred from these macOS results.
 | V09 | research clippy all-targets `-D warnings` | Passed |
 | V11 | `run_expired_tls.py --cert … --key …` | Actual pgJDBC rejects expired CA-signed localhost certificate before authentication; SQLState 08006; 1.00 s |
 | V12 | `cargo test --test neo4j -- --ignored` | Actual Community5.26.0/full-bundle6.15.1 SQL translation: exact scalars, bind, row cap, Tables metadata, observer commit/rollback; 39.60 s |
+| V14 | `cargo test --test postgres document_values -- --ignored` | PG19 real JSON/JSONB/UUID: lexical precision, original metadata, SQL/JSON null, page/cell caps, unknown OTHER rejection/reuse passed; 7.01 s |
+| V15 | `cargo test --test sqlite sqlite_json -- --ignored` | Actual SQLite file TEXT JSON lexical value, metadata, NULL distinction, cap/reuse passed; 5.11 s |
 | V13 | `cargo test --test oracle --no-run` | Compile pass only; Oracle endpoints Pending, not executed locally |
 | V10 | `build-worker.py --with-test-fixtures` using Temurin17 | Java17 worker and test-only driver built, pinned Gson+license verified |
 
@@ -124,6 +126,7 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R36 Neo4j evidence | V12 | Named local combination pass; Windows/TLS/cancel/deadline pending |
 | R37 native Cypher | Guard unchanged | Deferred separate grammar/API approval; no unsafe SQL bypass |
 | R38 Oracle endpoints | V13 + opt-in test | Compiled; actual19c/26ai execution Pending |
+| R39 document scalars | V14/V15 | Explicit text representation with original metadata; no numeric JSON reparsing |
 
 ## Review findings and fixes
 

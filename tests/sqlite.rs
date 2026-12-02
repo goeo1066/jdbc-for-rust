@@ -272,3 +272,69 @@ fn sqlite_cancellation_deadline_and_session_reuse() {
     drop(s);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "requires JDBC_TEST_SQLITE_JAR and built Java worker"]
+fn sqlite_json_text_remains_lexical_and_bounded() {
+    let file = env::temp_dir().join(format!(
+        "jdbc-json-{}-{}.sqlite",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut s = connect(&file);
+    update(&mut s, "CREATE TABLE documents (body TEXT)");
+    let doc = r#"{ "n":123456789012345678901234567890.123456789, "u":"한글😀", "d":1, "d":2 }"#;
+    let param = Parameter {
+        index: 1,
+        value: Value::Text(doc.into()),
+        sql_type: 12,
+        scale_or_length: 0,
+        type_name: None,
+    };
+    s.execute(
+        "INSERT INTO documents VALUES (?)",
+        &[param],
+        ExecuteOptions::default(),
+    )
+    .unwrap();
+    let (columns, page) = match s
+        .execute(
+            "SELECT body, NULL, json('null') FROM documents",
+            &[],
+            ExecuteOptions::default(),
+        )
+        .unwrap()
+    {
+        QueryResult::Rows { columns, page, .. } => (columns, page),
+        _ => panic!("rows expected"),
+    };
+    assert_eq!(columns[0].jdbc_type, 12);
+    assert_eq!(columns[0].type_name.to_lowercase(), "text");
+    assert_eq!(
+        page.rows[0],
+        vec![
+            Value::Text(doc.into()),
+            Value::Null,
+            Value::Text("null".into())
+        ]
+    );
+    let error = s
+        .execute(
+            "SELECT body FROM documents",
+            &[],
+            ExecuteOptions {
+                max_cell_bytes: 32,
+                max_page_bytes: 1024,
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ValueTooLarge);
+    assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+    s.close(ClosePolicy::RollbackPending).unwrap();
+    drop(s);
+    fs::remove_file(file).unwrap();
+}

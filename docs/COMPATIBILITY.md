@@ -21,7 +21,11 @@ Host: macOS aarch64, Rust 1.98.1. Current repeat tests use Temurin
 
 PostgreSQL scalar coverage: SQL NULL, empty text, Korean/emoji, i64 min/max,
 38+ significant decimal digits/scale, boolean, date, time, timestamp,
-timestamp-with-timezone and binary bytes. SQLState/vendor code are preserved.
+timestamp-with-timezone and binary bytes. JSON/JSONB/UUID are read as Text with
+original JDBC OTHER code1111 and type_name retained. JSON keeps lexical whitespace,
+duplicate keys and numeric digits; JSONB preserves the server's normalized output,
+not the original input spelling. JSON literal null is Text("null"), distinct from
+SQL NULL. SQLState/vendor code are preserved.
 SQLite NUMERIC/REAL affinity can change original decimal precision inside the DB;
 that is not reported as lossless arbitrary-precision Decimal support. TEXT keeps
 original decimal strings when callers choose that storage strategy.
@@ -61,3 +65,11 @@ coverage. See [setup and constraints](NEO4J-AND-ORACLE-TESTING.md).
 - Result metadata and row values may differ for SQLite dynamic storage classes;
   value tags preserve the retrieved value, while column metadata preserves the
   driver's schema report.
+
+Document values retain the existing byte caps: JSON/JSONB page splitting and
+oversized-cell errors are tested, including successful reuse afterwards. No JSON
+number is parsed as f64. SQLite JSON stored as TEXT preserves the same lexical
+content; SQLite JSONB blobs are not decoded by this feature. PG unlisted OTHER
+(e.g. point) remains Unsupported rather than using object.toString(). Bounded
+character readers limit worker/IPC output, not a promise that every JDBC driver
+streams an individual cell internally without buffering it.
