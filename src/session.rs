@@ -562,11 +562,15 @@ impl Session {
                             break;
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
                         if first {
                             let _ = hello_tx.send(Err(Error::new(
-                                ErrorKind::Protocol,
-                                "worker handshake unavailable",
+                                if error.kind() == std::io::ErrorKind::InvalidData {
+                                    ErrorKind::Protocol
+                                } else {
+                                    ErrorKind::WorkerExited
+                                },
+                                "worker exited or sent an invalid startup handshake",
                             )));
                         }
                         let _ = reader.force_close();
@@ -577,13 +581,23 @@ impl Session {
         });
         let hello = match hello_rx.recv_timeout(runtime.startup_timeout) {
             Ok(Ok(v)) => v,
-            _ => {
+            Ok(Err(error)) => {
                 let _ = shared.force_close();
-                return Err(shared.failure(
-                    ErrorKind::Timeout,
-                    "Java worker handshake deadline exceeded",
-                    true,
-                ));
+                return Err(shared.failure(error.kind, &error.message, true));
+            }
+            Err(error) => {
+                let _ = shared.force_close();
+                let (kind, message) = match error {
+                    mpsc::RecvTimeoutError::Timeout => (
+                        ErrorKind::Timeout,
+                        "Java worker handshake deadline exceeded",
+                    ),
+                    mpsc::RecvTimeoutError::Disconnected => (
+                        ErrorKind::WorkerExited,
+                        "Java worker exited before its startup handshake",
+                    ),
+                };
+                return Err(shared.failure(kind, message, true));
             }
         };
         if hello.get("version").and_then(Json::as_u64) != Some(1)
@@ -1005,9 +1019,19 @@ fn duration_ms(duration: Duration) -> Result<u64> {
     u64::try_from(duration.as_millis())
         .map_err(|_| Error::new(ErrorKind::InvalidArgument, "timeout too large"))
 }
+fn truncated_frame(error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::UnexpectedEof {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "truncated worker frame")
+    } else {
+        error
+    }
+}
 fn read_frame(reader: &mut impl Read, max: usize) -> std::io::Result<Json> {
     let mut header = [0u8; 4];
-    reader.read_exact(&mut header)?;
+    reader.read_exact(&mut header[..1])?;
+    reader
+        .read_exact(&mut header[1..])
+        .map_err(truncated_frame)?;
     let length = u32::from_be_bytes(header) as usize;
     if length == 0 || length > max {
         return Err(std::io::Error::new(
@@ -1016,7 +1040,7 @@ fn read_frame(reader: &mut impl Read, max: usize) -> std::io::Result<Json> {
         ));
     }
     let mut payload = vec![0; length];
-    reader.read_exact(&mut payload)?;
+    reader.read_exact(&mut payload).map_err(truncated_frame)?;
     crate::protocol::decode(&payload)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSON frame"))
 }

@@ -130,10 +130,21 @@ impl Drop for Fixture {
 }
 #[test]
 fn startup_deadline_and_version_reap_child() {
-    for mode in ["handshake_hang", "bad_version", "bad_frame_limit"] {
+    for (mode, expected) in [
+        ("handshake_hang", ErrorKind::Timeout),
+        ("startup_fails", ErrorKind::WorkerExited),
+        ("startup_truncated", ErrorKind::Protocol),
+        ("startup_malformed", ErrorKind::Protocol),
+        ("bad_version", ErrorKind::Protocol),
+        ("bad_frame_limit", ErrorKind::Protocol),
+    ] {
         let fixture = Fixture::new(mode);
         let start = Instant::now();
-        assert!(fixture.connect().is_err());
+        let error = match fixture.connect() {
+            Ok(_) => panic!("startup fault unexpectedly connected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, expected, "mode: {mode}");
         assert!(start.elapsed() < Duration::from_secs(3));
         fixture.assert_reaped();
     }

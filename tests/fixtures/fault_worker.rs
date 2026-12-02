@@ -48,6 +48,9 @@ fn main() {
         assert!(unsafe { GetConsoleWindow() }.is_null(), "worker unexpectedly owns a console");
     }
     fs::write(config.with_extension("pid"), std::process::id().to_string()).unwrap();
+    if mode == "startup_fails" { std::process::exit(7); }
+    if mode == "startup_truncated" { std::io::stdout().write_all(&[0, 0]).unwrap(); return; }
+    if mode == "startup_malformed" { send("not json"); return; }
     if mode == "handshake_hang" {
         hang();
     }

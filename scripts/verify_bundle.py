@@ -40,6 +40,15 @@ def verify(source, environment=None):
         for required in ('JDBC_TEST_URL', 'JDBC_TEST_USER', 'JDBC_TEST_PASSWORD', 'JDBC_TEST_DRIVER_JAR'):
             if not env.get(required):
                 raise RuntimeError(f'Required integration input is absent: {required}; no skipped success')
+        # Launcher-only diagnostics contain no JDBC connection data. Keep all
+        # credentials out of this probe's environment and never echo smoke stderr.
+        probe_env = {key: env[key] for key in ('SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'LC_ALL', 'PATH') if key in env}
+        probe = subprocess.run([env['JDBC_TEST_JAVA'], '-version'], env=probe_env, cwd=cwd, capture_output=True, text=True, timeout=30)
+        if probe.returncode:
+            raise RuntimeError(f'Relocated Java launcher failed before JDBC: {probe.stderr[-2000:]}')
+        probe = subprocess.run([env['JDBC_TEST_JAVA'], '-jar', 'jdbc-worker.jar'], env=probe_env, cwd=moved/'worker', stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        if probe.returncode:
+            raise RuntimeError(f'Relocated worker failed before JDBC: {probe.stderr[-2000:]}')
         smoke = moved / 'bin' / f'jdbc-smoke{suffix}'
         if not smoke.is_file():
             raise RuntimeError('Package must contain the compiled Rust jdbc-smoke executable')
