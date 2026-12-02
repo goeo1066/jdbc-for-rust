@@ -74,17 +74,27 @@ def native_run(args):
     env['JAVA_HOME'] = str(jdk)
     env['PATH'] = str(jdk / 'bin') + os.pathsep + env.get('PATH', '')
     env['JAVAC'] = str(jdk / 'bin' / f'javac{suffix}')
-    with tempfile.TemporaryDirectory(prefix='jdbc-ci-') as temporary:
+    # Windows initdb drops administrator privileges: use the workspace's
+    # inherited ACL instead of Python 3.13's private user-profile temp ACL.
+    with tempfile.TemporaryDirectory(prefix='jdbc-ci-', dir=ROOT / 'target') as temporary:
         state = Path(temporary)
+        if os.name == 'nt':
+            call(['icacls', state, '/inheritance:e'], quiet=True)
         data = state / 'pgdata'
         password = secrets.token_urlsafe(32)
         if os.environ.get('GITHUB_ACTIONS') == 'true':
             print(f'::add-mask::{password}', flush=True)
+        # initdb treats '-' as a literal filename; a short-lived file is required.
         password_file = state / 'password'
         password_file.write_text(password + '\n')
-        password_file.chmod(0o600)
-        call([pg / f'initdb{suffix}', '-D', data, '--username=jdbc_ci', '--auth-host=scram-sha-256', '--auth-local=trust', '--encoding=UTF8', '--no-locale', '--pwfile', password_file], quiet=True)
-        password_file.unlink()
+        if os.name == 'nt':
+            call(['icacls', password_file, '/inheritance:e'], quiet=True)
+        else:
+            password_file.chmod(0o600)
+        try:
+            call([pg / f'initdb{suffix}', '-D', data, '--username=jdbc_ci', '--auth-host=scram-sha-256', '--auth-local=trust', '--encoding=UTF8', '--no-locale', '--pwfile', password_file], quiet=True)
+        finally:
+            password_file.unlink()
         tls = tls_fixture(state)
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
