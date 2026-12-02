@@ -199,6 +199,7 @@ pub struct Session {
     shared: Arc<Shared>,
     generation: u64,
     capabilities: Capabilities,
+    streaming_eligible: bool,
     active_result: Option<ActiveResult>,
     max_frame: usize,
     dialect: SqlDialect,
@@ -447,6 +448,7 @@ impl Session {
             shared,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             capabilities: Capabilities::default(),
+            streaming_eligible: false,
             active_result: None,
             max_frame: runtime.max_frame_bytes,
             dialect,
@@ -469,6 +471,10 @@ impl Session {
                         false,
                     )
                 })?;
+        session.streaming_eligible = response
+            .get("streaming_eligible")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         Ok(session)
     }
     fn options(&self, options: &ExecuteOptions) -> Result<Json> {
@@ -528,10 +534,11 @@ impl Session {
                 true,
             )
         })?;
-        validate_statement(sql, self.dialect).map_err(|mut error| {
-            error.session_state = self.state();
-            error
-        })?;
+        let implicit_commit_possible =
+            validate_effect(sql, self.dialect).map_err(|mut error| {
+                error.session_state = self.state();
+                error
+            })?;
         if self.active_result.is_some() {
             return Err(self.shared.failure(
                 ErrorKind::Busy,
@@ -549,6 +556,7 @@ impl Session {
             }
         }
         let mut body = self.options(&options)?;
+        body["implicit_commit_possible"] = json!(implicit_commit_possible);
         body["sql"] = json!(sql);
         body["parameters"] = serde_json::to_value(parameters).map_err(|_| {
             self.shared
@@ -723,7 +731,14 @@ impl Session {
         }
         let mut body = self.options(&options)?;
         body["request"] = serde_json::to_value(request).unwrap();
-        let response = self.shared.request("metadata", body, self.shared.timeout)?;
+        // Metadata may block before a driver exposes its Statement. A requested budget
+        // is therefore a supervisor deadline, with forced close and unknown outcome.
+        let timeout = if options.query_timeout.is_zero() {
+            self.shared.timeout
+        } else {
+            self.shared.timeout.min(options.query_timeout)
+        };
+        let response = self.shared.request("metadata", body, timeout)?;
         self.query_result(response, &options)
     }
     fn transaction(&mut self, op: &str, body: Json) -> Result<()> {
@@ -738,7 +753,13 @@ impl Session {
         Ok(())
     }
     pub fn set_auto_commit(&mut self, enabled: bool) -> Result<()> {
-        self.transaction("set_auto_commit", json!({"enabled":enabled}))
+        self.transaction("set_auto_commit", json!({"enabled":enabled}))?;
+        self.capabilities.streaming = if !enabled && self.streaming_eligible {
+            Support::Supported
+        } else {
+            Support::Unknown
+        };
+        Ok(())
     }
     pub fn commit(&mut self) -> Result<()> {
         self.transaction("commit", json!({}))
@@ -851,6 +872,9 @@ pub fn validate_single_statement(sql: &str) -> Result<()> {
     validate_statement(sql, SqlDialect::PostgreSql)
 }
 pub fn validate_statement(sql: &str, selected: SqlDialect) -> Result<()> {
+    validate_effect(sql, selected).map(|_| ())
+}
+fn validate_effect(sql: &str, selected: SqlDialect) -> Result<bool> {
     use sqlparser::ast::Statement;
     if sql.len() > 8 * 1024 * 1024 {
         return Err(Error::new(
@@ -916,11 +940,34 @@ pub fn validate_statement(sql: &str, selected: SqlDialect) -> Result<()> {
             "use transaction APIs; CALL and COPY are not supported",
         ));
     }
-    Ok(())
+    Ok(selected == SqlDialect::Oracle
+        && !matches!(
+            &statements[0],
+            Statement::Query(_)
+                | Statement::Insert(_)
+                | Statement::Update { .. }
+                | Statement::Delete(_)
+                | Statement::Merge { .. }
+        ))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn oracle_ast_effect_distinguishes_dml_from_uncertain_boundaries() {
+        for sql in [
+            "SELECT 1 FROM dual",
+            "INSERT INTO t VALUES(1)",
+            "UPDATE t SET x=1",
+            "DELETE FROM t",
+        ] {
+            assert!(!validate_effect(sql, SqlDialect::Oracle).unwrap());
+        }
+        for sql in ["CREATE TABLE t(x INT)", "DROP TABLE t", "TRUNCATE TABLE t"] {
+            assert!(validate_effect(sql, SqlDialect::Oracle).unwrap());
+            assert!(!validate_effect(sql, SqlDialect::PostgreSql).unwrap());
+        }
+    }
     #[test]
     fn sql_boundary() {
         assert!(validate_single_statement("SELECT ';' /* ; */").is_ok());

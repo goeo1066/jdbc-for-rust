@@ -153,6 +153,7 @@ fn real_types_parameters_and_metadata() {
 #[ignore = "requires a real PostgreSQL JDBC test database"]
 fn paging_caps_large_cell_and_session_ownership() {
     let mut s = session();
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
     s.set_auto_commit(false).unwrap();
     let options = ExecuteOptions {
         page_rows: 37,
@@ -418,5 +419,17 @@ fn document_values_preserve_text_types_and_budgets() {
         ErrorKind::Unsupported
     );
     assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+    s.close(ClosePolicy::RollbackPending).unwrap();
+}
+
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn streaming_capability_tracks_explicit_manual_mode() {
+    let mut s = session();
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
+    s.set_auto_commit(false).unwrap();
+    assert_eq!(s.capabilities().streaming, Support::Supported);
+    s.set_auto_commit(true).unwrap();
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
     s.close(ClosePolicy::RollbackPending).unwrap();
 }

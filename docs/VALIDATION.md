@@ -170,3 +170,22 @@ received execute. Windows uses OpenProcess(SYNCHRONIZE), a zero-time wait and
 CloseHandle: a live process or access-denied inspection fails; only a signaled
 handle or absent PID succeeds. This tests native termination, not cross-compile
 compatibility. Native Windows PASS remains pending until the parent CI run.
+
+## Step5 correction evidence
+
+Local current worker regression: PostgreSQL7tests passed58.89s; SQLite4tests
+passed11.02s; test-only JDBC drivers4tests passed5.72s. Default suite8unit +
+5native fault tests +1doctest and clippy all-targets passed.
+
+Added direct checks: ManualFailed cannot be cleared by SQL, metadata, commit or
+auto-commit settings before rollback; pending writes are absent after rollback.
+PostgreSQL streaming is Unknown in autocommit, Supported in explicit manual mode
+and Unknown again after returning to autocommit. An unknown fixture driver that
+claims supportsTransactions=true stays Unknown. A metadata SQL exception preserves
+42000/vendor62 and keeps the session usable; a200ms metadata budget against a10s
+blocking call produces Timeout/Broken/Unknown/outcome_known=false.
+
+Oracle AST DML-versus-DDL classification unit test passed. The new Oracle DDL
+observer test compiles but requires parent actual-server CI: successfulDDL and
+failedDDL attempt can commit earlier DML, so state becomes Unknown while the
+connection may remain Ready. No local Oracle endpoint PASS is inferred.

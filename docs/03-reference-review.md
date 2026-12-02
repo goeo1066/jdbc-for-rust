@@ -153,3 +153,7 @@ R02/R16/R21→2단계18절→native fault fixture로 연결한다. [OpenProcess]
 ## 9. JSON/UUID 읽기 정합성
 
 R39→2단계19절→실제 PG/SQLite tests를 연결한다. [PostgreSQL JSON](https://www.postgresql.org/docs/current/datatype-json.html)은 json이 입력 텍스트를 보존하고 jsonb가 정규화됨을 설명한다. [UUID](https://www.postgresql.org/docs/current/datatype-uuid.html)는 canonical 출력 표현을 기준으로 검증한다. [SQLite JSON](https://www.sqlite.org/json1.html)은 TEXT와 SQLite JSONB BLOB을 구분하므로 TEXT 확인 결과를 JSONB decoder 지원으로 일반화하지 않는다. metadata와text표현은 별도 계약이며 arbitrary vendor object.toString fallback은 금지한다.
+
+## 10. 단계5 교정 재검토
+
+R15/R28 SQLite 실제실패후INSERT→commit 재현으로 rollback-required상태가덮어써지는개발결함을확인했다. 상태sticky회귀를추가한다. R19는드라이버보고와검증인증의혼합을수정하여adapter조건/compatibility증거를분리한다. R11/R13은metadata쿼리옵션이기존globalwatchdog에묻혀있던결함을요청별기한으로수정한다. OracleDDL의implicitcommit은[Oracle SQL COMMIT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/COMMIT.html)경계이며단일SQL검사로차단됐다고주장하지않는다. 새Oracleobserver회귀는성공DDL및실패DDL시도전DML가시성을구분하고기존DML상태를보존한다. 공개API변경없이privatewire필드만추가하며기존PG/SQLite회귀를유지한다.
