@@ -9,7 +9,7 @@ integration review, not inferred from these macOS results.
 
 | Evidence | Command / scope | Result |
 |---|---|---|
-| V01 | `cargo test` | 7 library tests + 4 Unix process-fault tests passed; real DB tests explicitly ignored in this command |
+| V01 | `cargo test` | 7 library tests + 5 native process-fault tests passed locally; real DB tests explicitly ignored in this command |
 | V02 | `cargo clippy --all-targets -- -D warnings` | Passed |
 | V03 | `cargo test --test postgres -- --ignored --test-threads=1` | 5 real PostgreSQL tests passed; earlier run 6.25 s, concurrent-build rerun 47.89 s; Graph fallback regression under host load 144.24 s |
 | V04 | `cargo test --test sqlite -- --ignored` | 2 real SQLite file/cancel tests passed; earlier run 1.10 s, concurrent-build rerun 9.94 s; strengthened cancellation regression 13.31 s |
@@ -47,7 +47,9 @@ Later hardening changes are not retroactively covered by that older snapshot.
 - Transport fixtures cover handshake hang/version/frame mismatch, oversized or
   duplicate-key frames, wrong response ID, malformed page shape, invalid fetch
   progress/width/count/cap, input byte limits and usize option overflow. Child
-  processes are verified dead after failure on Unix. These fixtures are not JDBC
+  processes are verified dead after failure via Unix kill(0) or Windows process handles.
+  Windows execution evidence must come from the native runner; local macOS cannot
+  certify the Windows path. These fixtures are not JDBC
   compatibility evidence.
 
 ## Test setup contract
@@ -148,3 +150,20 @@ development defect, not a reason to weaken the test. The SQLite timer now
 reasserts pending cancel/deadline intent every25ms only while the same operation
 is active; finish and timer cancellation keep later queries isolated. Twelve
 immediate-cancel/next-query cycles supplement the existing25late-cancel races.
+
+## Portable process-fault suite
+
+`cargo test --test worker_failures` now compiles a std-only native Rust executable
+from `tests/fixtures/fault_worker.rs` once per test process. It requires the Rust
+toolchain already used by Cargo, no Java/Python/shell launcher. No production API
+or distribution binary is added. The regular executable path and worker argument
+carry a private fixture mode file, including spaces/Unicode in its directory.
+The suite runs by default on Windows and macOS rather than being cfg(unix).
+
+The five tests cover malformed hello/version/frame limits, startup/execute
+deadlines, oversized/duplicate/wrong-id responses, malformed initial/fetch pages,
+invalid-input state preservation, and explicit force-close after the fixture has
+received execute. Windows uses OpenProcess(SYNCHRONIZE), a zero-time wait and
+CloseHandle: a live process or access-denied inspection fails; only a signaled
+handle or absent PID succeeds. This tests native termination, not cross-compile
+compatibility. Native Windows PASS remains pending until the parent CI run.

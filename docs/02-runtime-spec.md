@@ -228,3 +228,7 @@ Oracle/Generic metadata capability는 driver metadata 결과와 실제 테스트
 native Cypher는 기존 execute의 single-SQL 정책을 약화하지 않는다. 구현 전 별도 query-language API 및 conservative grammar 범위를 메인에 제안한다. Cypher procedure·subquery·write keyword 차단을 단순 세미콜론 split이나 문자열 regex로 대신하지 않는다. 실제 안전한 subset을 증명하지 못하면 SQL translation 경로만 공개한다.
 
 Oracle 검증은 JDBC_TEST_ORACLE_* 환경을 사용하는 ignored test로 분리한다. SELECT FROM dual, 정확한 NUMBER 문자열·NULL·timestamp, metadata, 사용자 소유 disposable table과 두 연결의 commit/rollback 관찰이 목표다. DDL implicit commit은 테스트 setup/teardown에만 사용하며 제품 transaction guard 의미와 혼합하지 않는다.
+
+## 18. 두 플랫폼 IPC 장애 주입 검증
+
+테스트 전용 std Rust executable을 해당 host rustc로 빌드하고 실제 child process로 실행한다. Unix script/shebang 의존 및 cfg(unix) gate를 제거한다. production protocol/API에 테스트 플래그를 추가하지 않는다. Windows process handle signaled 상태 또는 PID 부재를 확인하여 kill 요청 성공만으로 회수 완료라 주장하지 않는다. force-close는 execute 수신 marker 이후 실행하여 실제 inflight 요청 종료를 증명한다. 모든 native 결과는 R02/R16/R21 증거 표에 기록한다.

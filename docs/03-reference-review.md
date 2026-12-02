@@ -145,3 +145,7 @@ UI만 단일 문장 검증하면 다른 Rust 소비자는 다중문장을 보낼
 R36→2단계17절→실제 opt-in test, R37→별도 안전 grammar/API 승인, R38→실제 Oracle endpoint test로 연결한다. GraphDB 제품명만으로 기존 R07 precision/R08 bounds/R15 tx/R22 secrets 보장을 완화하지 않는다. scalar 지원과 graph 시각화는 별도 상태다. 0.2의 Generic native non-SQL 미지원 계약은 새 API 승인 전까지 그대로 유지한다.
 
 Oracle endpoint 시험은 [Oracle26 JDBC 호환성 표](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/JDBC-getting-started.html)와 [Oracle 데이터 매핑](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/accessing-and-manipulating-Oracle-data.html)을 참고한다. 공식 certification과 이 라이브러리 실제 검증은 구분한다. Java17에서 적합한 ojdbc artifact를 지정하며 NUMBER는 BigDecimal 경로를 사용한다.
+
+## 8. Windows IPC 종료 증거 재검토
+
+R02/R16/R21→2단계18절→native fault fixture로 연결한다. [OpenProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess)로 SYNCHRONIZE 권한 handle을 열고 [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)의 zero-time WAIT_OBJECT_0을 검사한다. CloseHandle로 검사 handle도 반환한다. access denied를 process 종료로 간주하지 않는다. 새 테스트는 production API 변경이나 fake JDBC 성공 주장이 아니라 실제 native process/IPC lifecycle 증거이며 Windows CI 실행 전 Pending을 유지한다.
