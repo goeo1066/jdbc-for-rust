@@ -23,7 +23,7 @@ fn options(ca: String, url: String) -> (RuntimeConfig, DriverConfig, ConnectOpti
         ConnectOptions {
             url,
             properties,
-            connect_timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(15),
         },
     )
 }

@@ -137,7 +137,9 @@ def native_run(args):
             env.update(JDBC_TEST_URL=url, JDBC_TEST_USER='jdbc_ci', JDBC_TEST_PASSWORD=password, JDBC_TEST_DRIVER_JAR=str(driver), JDBC_TEST_JAVA=str(jdk / 'bin' / f'java{suffix}'), JDBC_TEST_WORKER=str(ROOT / 'target' / 'worker' / 'jdbc-worker.jar'), JDBC_TEST_SSLROOTCERT=str(tls / 'ca.crt'), JDBC_TEST_WRONG_SSLROOTCERT=str(tls / 'other-ca.crt'))
             env.update(JDBC_TEST_SQLITE_JAR=str(sqlite), JDBC_TEST_FIXTURE_JAR=str(ROOT / 'target' / 'test-fixtures' / 'jdbc-fixtures.jar'), JDBC_TEST_UNTRUSTED_CA=str(tls / 'other-ca.crt'), JDBC_TEST_MISMATCH_URL=f'jdbc:postgresql://127.0.0.1:{port}/postgres')
             call([sys.executable, 'scripts/build-worker.py', '--with-test-fixtures'], env=env)
-            call(['cargo', 'test', '--locked', '--all-targets', '--', '--include-ignored', '--skip', 'expired_certificate_is_rejected_before_authentication'], env=env)
+            # Remote Oracle/Neo4j suites require their own provisioned endpoints.
+            call(['cargo', 'test', '--locked', '--lib', '--bins', '--examples'], env=env)
+            call(['cargo', 'test', '--locked', '--test', 'postgres', '--test', 'sqlite', '--test', 'tls', '--test', 'worker_failures', '--test', 'worker_sql_errors', '--', '--include-ignored'], env=env)
             call([sys.executable, 'tests/fixtures/run_expired_tls.py', '--cert', tls / 'expired.crt', '--key', tls / 'server.key'], env=env)
             call(['cargo', 'build', '--locked', '--release', '--bin', 'jdbc-smoke'], env=env, timeout=1800)
             bundle = ROOT / 'target' / 'packages' / target

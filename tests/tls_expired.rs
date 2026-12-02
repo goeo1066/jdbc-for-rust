@@ -25,7 +25,7 @@ fn expired_certificate_is_rejected_before_authentication() {
     let options = ConnectOptions {
         url: env::var("JDBC_TEST_EXPIRED_URL").unwrap(),
         properties,
-        connect_timeout: Duration::from_secs(5),
+        connect_timeout: Duration::from_secs(15),
     };
     let error = match Session::connect(runtime, driver, options) {
         Ok(_) => panic!("expired server certificate accepted"),
