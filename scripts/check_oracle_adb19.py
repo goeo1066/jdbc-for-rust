@@ -32,7 +32,7 @@ def main():
         sp.run(["docker", "pull", IMAGE], check=True, timeout=900)
         try:
             # Oracle's ADB Free filesystem requires FUSE inside the disposable runner.
-            sp.run(["docker", "run", "-d", "--name", name, "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "-p", "127.0.0.1::1521", "-e", "WORKLOAD_TYPE=ATP", "-e", "ADMIN_PASSWORD", "-e", "WALLET_PASSWORD", IMAGE], env=env, check=True)
+            sp.run(["docker", "run", "-d", "--name", name, "--hostname", "localhost", "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "-p", "127.0.0.1::1522", "-e", "WORKLOAD_TYPE=ATP", "-e", "ADMIN_PASSWORD", "-e", "WALLET_PASSWORD", IMAGE], env=env, check=True)
             for _ in range(150):
                 ready = sp.run(["docker", "exec", name, "test", "-s", WALLET + "/adb_container.cert"])
                 if ready.returncode == 0:
@@ -50,8 +50,10 @@ def main():
             service=re.search(r"(?i)SERVICE_NAME\s*=\s*([^()\s]+)",alias.group(1))
             dn=re.search(r'(?i)ssl_server_cert_dn\s*=\s*"([^"]+)"',alias.group(1))
             if not service:raise ValueError("TLS service missing")
+            print("Using the generated TLS service", service[1], "through the container listener on 1522",flush=True)
+            sp.run(["openssl","x509","-in",tmp/"ca.crt","-noout","-subject","-issuer"],check=True)
             sp.run([java/"keytool","-importcert","-noprompt","-alias","test-adb","-file",tmp/"ca.crt","-keystore",tmp/"test.p12","-storetype","PKCS12","-storepass:env","JDBC_TEST_ORACLE_TRUST_PASSWORD"],env=env,check=True)
-            port=sp.check_output(["docker","port",name,"1521/tcp"],text=True).strip().rsplit(":",1)[1]
+            port=sp.check_output(["docker","port",name,"1522/tcp"],text=True).strip().rsplit(":",1)[1]
             env.update(JDBC_TEST_ORACLE_JAR=str(jar),JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@tcps://localhost:{port}/{service[1]}",JDBC_TEST_ORACLE_USER="ADMIN",JDBC_TEST_ORACLE_PASSWORD=env["ADMIN_PASSWORD"],JDBC_TEST_ORACLE_TRUSTSTORE=str(tmp/"test.p12"),JDBC_TEST_JAVA=str(java/"java"),JDBC_TEST_WORKER=str(ROOT/"target/worker/jdbc-worker.jar"))
             if dn:env["JDBC_TEST_ORACLE_SERVER_DN"]=dn[1]
             sp.run(["cargo","test","--locked","--test","oracle","--","--ignored","--test-threads=1"],env=env,cwd=ROOT,check=True,timeout=600)
