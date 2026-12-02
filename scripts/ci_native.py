@@ -22,8 +22,8 @@ PGJDBC_SHA256 = '9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef888
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def call(command, *, env=None, quiet=False, timeout=900, input_text=None):
-    result = subprocess.run([str(c) for c in command], cwd=ROOT, env=env, capture_output=quiet, text=True, timeout=timeout, input=input_text)
+def call(command, *, env=None, quiet=False, timeout=900):
+    result = subprocess.run([str(c) for c in command], cwd=ROOT, env=env, capture_output=quiet, text=True, timeout=timeout)
     if result.returncode:
         detail = (result.stderr or result.stdout or '').strip() if quiet else ''
         if env and env.get('JDBC_TEST_PASSWORD'):
@@ -84,8 +84,17 @@ def native_run(args):
         password = secrets.token_urlsafe(32)
         if os.environ.get('GITHUB_ACTIONS') == 'true':
             print(f'::add-mask::{password}', flush=True)
-        # Never place the bootstrap password in argv or a temporary file.
-        call([pg / f'initdb{suffix}', '-D', data, '--username=jdbc_ci', '--auth-host=scram-sha-256', '--auth-local=trust', '--encoding=UTF8', '--no-locale', '--pwfile=-'], quiet=True, input_text=password + '\n')
+        # initdb treats '-' as a literal filename; a short-lived file is required.
+        password_file = state / 'password'
+        password_file.write_text(password + '\n')
+        if os.name == 'nt':
+            call(['icacls', password_file, '/inheritance:e'], quiet=True)
+        else:
+            password_file.chmod(0o600)
+        try:
+            call([pg / f'initdb{suffix}', '-D', data, '--username=jdbc_ci', '--auth-host=scram-sha-256', '--auth-local=trust', '--encoding=UTF8', '--no-locale', '--pwfile', password_file], quiet=True)
+        finally:
+            password_file.unlink()
         tls = tls_fixture(state)
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
