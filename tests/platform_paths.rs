@@ -24,7 +24,7 @@ fn canonical_java_worker_and_long_unicode_driver_paths() {
     }
     fs::create_dir_all(&directory).unwrap();
     let source_worker = PathBuf::from(env::var("JDBC_TEST_WORKER").unwrap());
-    let worker = root.join("worker 한글.jar");
+    let worker = root.join("jdbc-worker.jar");
     fs::copy(&source_worker, &worker).unwrap();
     fs::create_dir(root.join("lib")).unwrap();
     for entry in fs::read_dir(source_worker.parent().unwrap().join("lib")).unwrap() {
@@ -36,19 +36,6 @@ fn canonical_java_worker_and_long_unicode_driver_paths() {
     let driver = directory.join("driver 한글.jar");
     fs::copy(env::var("JDBC_TEST_DRIVER_JAR").unwrap(), &driver).unwrap();
     assert!(driver.to_string_lossy().len() > 260);
-    // No connection payload or credentials: diagnose launcher/JAR failures before
-    // the production worker intentionally suppresses stderr.
-    let probe = std::process::Command::new(env::var("JDBC_TEST_JAVA").unwrap())
-        .arg("-jar")
-        .arg(&worker)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        probe.status.success(),
-        "Unicode worker launch probe failed: {}",
-        String::from_utf8_lossy(&probe.stderr)
-    );
     let properties = BTreeMap::from([
         ("user".into(), env::var("JDBC_TEST_USER").unwrap()),
         ("password".into(), env::var("JDBC_TEST_PASSWORD").unwrap()),
@@ -89,7 +76,7 @@ fn canonical_java_worker_and_long_unicode_driver_paths() {
 
 #[cfg(windows)]
 #[test]
-fn long_worker_path_has_an_explicit_prelaunch_error() {
+fn unicode_worker_filename_has_an_explicit_prelaunch_error() {
     let root = env::temp_dir().join(format!(
         "jdbc-launch-boundary-{}-{}",
         std::process::id(),
@@ -102,7 +89,7 @@ fn long_worker_path_has_an_explicit_prelaunch_error() {
         .join("long-worker-path-segment".repeat(8))
         .join("another-long-worker-path-segment".repeat(3));
     fs::create_dir_all(&directory).unwrap();
-    let worker = directory.join("worker.jar");
+    let worker = directory.join("worker 한글.jar");
     fs::write(&worker, b"not launched").unwrap();
     let outcome = Session::connect(
         RuntimeConfig {
@@ -122,9 +109,9 @@ fn long_worker_path_has_an_explicit_prelaunch_error() {
     );
     fs::remove_dir_all(root).unwrap();
     let error = match outcome {
-        Ok(_) => panic!("long launcher path was accepted"),
+        Ok(_) => panic!("Unicode worker basename was accepted"),
         Err(error) => error,
     };
     assert_eq!(error.kind, ErrorKind::InvalidArgument);
-    assert!(error.message.contains("shorter than 260"));
+    assert!(error.message.contains("ASCII worker JAR filename"));
 }

@@ -49,9 +49,17 @@ lossily. Ordinary filesystem and access restrictions still apply.
 
 `tests/platform_paths.rs` performs a real TLS query with a canonical Java
 executable and Unicode/space-containing worker and driver JAR paths. The driver
-path exceeds260characters; Java NIO handles that path independently of launcher
-arguments. Windows executable and worker JAR paths are explicitly limited to
-fewer than260UTF-16 units, with a useful pre-launch error for longer installs. It runs explicitly in native CI. The packaged-bundle check also
+path exceeds 260 characters; Java NIO handles that path independently of launcher
+arguments. Java 17's Windows launcher uses an ANSI code page for JAR arguments.
+When a worker path contains Unicode or exceeds 259 UTF-16 units, the runtime
+passes only the ASCII filename and selects the worker parent through the OS wide
+working-directory API. Worker basenames must be ASCII (`jdbc-worker.jar`); Unicode
+driver basenames remain supported through UTF-8 JSON. Ordinary ASCII installs
+preserve the original working directory. Plain relative SQLite filenames are
+made absolute against that original directory; relative SQLite `file:` URIs
+are rejected when this fallback is needed. Driver-specific file properties must
+be absolute in that case. No unsafe FFI or short-name filesystem dependency is
+introduced. The packaged-bundle check also
 relocates the entire Java runtime under a Unicode/space path. UNC prefix mapping
 has unit coverage; an actual network SMB share is not certified by that test.
 Java17 remains responsible for converting long ordinary paths to its own native

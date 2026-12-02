@@ -372,31 +372,62 @@ impl Session {
             .collect::<Result<_>>()?;
         let worker_jar = java_file_path(&runtime.worker_jar)?;
         #[cfg(windows)]
-        let java_executable = {
-            use std::os::windows::ffi::OsStrExt;
-            // The OS accepts verbatim executable paths, but the Java launcher
-            // also interprets its executable spelling when locating the runtime.
-            let path = if runtime.java_path.is_absolute() {
-                std::path::PathBuf::from(java_file_path(&runtime.java_path)?)
+        let java_executable = if runtime.java_path.is_absolute() {
+            std::path::PathBuf::from(java_file_path(&runtime.java_path)?)
+        } else {
+            runtime.java_path.clone()
+        };
+        #[cfg(windows)]
+        let worker_cwd_needed = !worker_jar.is_ascii() || worker_jar.encode_utf16().count() >= 260;
+        #[cfg(windows)]
+        let worker_argument = {
+            let file = std::path::Path::new(&worker_jar).file_name().unwrap();
+            if !file.as_encoded_bytes().is_ascii() {
+                return Err(Error::new(
+                    ErrorKind::InvalidArgument,
+                    "Java 17 on Windows requires an ASCII worker JAR filename; rename it to jdbc-worker.jar (parent folders and driver JAR names may contain Unicode)",
+                ));
+            }
+            if worker_cwd_needed {
+                file.to_owned()
             } else {
-                runtime.java_path.clone()
-            };
-            if worker_jar.encode_utf16().count() >= 260 {
-                return Err(Error::new(
-                    ErrorKind::InvalidArgument,
-                    "Windows worker JAR path must be shorter than 260 UTF-16 units; move the application and its worker folder to a shorter location such as C:\\Apps\\DBWorkbench",
-                ));
+                std::ffi::OsString::from(&worker_jar)
             }
-            if path.as_os_str().encode_wide().count() >= 260 {
-                return Err(Error::new(
-                    ErrorKind::InvalidArgument,
-                    "Windows Java executable path must be shorter than 260 UTF-16 units; move the bundled runtime to a shorter location such as C:\\Apps\\DBWorkbench\\runtime",
-                ));
-            }
-            path
         };
         #[cfg(not(windows))]
         let java_executable = runtime.java_path.clone();
+        #[cfg(windows)]
+        let options = {
+            let mut options = options;
+            if worker_cwd_needed {
+                if let Some(location) = options.url.strip_prefix("jdbc:sqlite:") {
+                    if location.starts_with("file:")
+                        && !location.starts_with("file:/")
+                        && !location.starts_with("file::memory:")
+                    {
+                        return Err(Error::new(
+                            ErrorKind::InvalidArgument,
+                            "When the Windows worker folder contains Unicode, SQLite file: URLs must use an absolute file:/ URI or file::memory:; plain relative filenames are resolved against the original working directory",
+                        ));
+                    }
+                    if !location.is_empty()
+                        && location != ":memory:"
+                        && !location.starts_with("file:")
+                        && !std::path::Path::new(location).is_absolute()
+                    {
+                        let absolute = std::env::current_dir().map_err(|_| Error::new(ErrorKind::InvalidArgument, "Cannot resolve SQLite path against the original working directory"))?.join(location);
+                        let absolute = absolute.to_str().ok_or_else(|| {
+                            Error::new(
+                                ErrorKind::InvalidArgument,
+                                "SQLite path must contain valid Unicode",
+                            )
+                        })?;
+                        options.url = format!("jdbc:sqlite:{}", java_windows_path(absolute)?);
+                    }
+                }
+            }
+            options
+        };
         let mut command = Command::new(&java_executable);
         #[cfg(windows)]
         {
@@ -404,13 +435,21 @@ impl Session {
             // The GUI must not open a console for every Java worker. IPC handles
             // remain explicitly redirected below; no console is needed for cancel.
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            // Java 17 decodes argv using the Windows ANSI code page. The OS
+            // receives this working directory through CreateProcessW instead.
+            if worker_cwd_needed {
+                command.current_dir(std::path::Path::new(&worker_jar).parent().unwrap());
+            }
         }
         command
             .arg(format!("-Xmx{}m", runtime.max_heap_mb))
             .arg("-Djava.awt.headless=true")
-            .arg("-jar")
-            .arg(worker_jar)
-            .arg(runtime.max_frame_bytes.to_string());
+            .arg("-jar");
+        #[cfg(windows)]
+        command.arg(worker_argument);
+        #[cfg(not(windows))]
+        command.arg(worker_jar);
+        command.arg(runtime.max_frame_bytes.to_string());
         // Inherited environment may contain test or application credentials.
         command.env_clear();
         for key in [
