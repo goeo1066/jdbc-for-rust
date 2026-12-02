@@ -1,5 +1,9 @@
 # JDBC for Rust — 1. 전체 기능·목표·검증 계획
 
+> Planning/history document: later correction sections supersede initial proposals.
+> Actual completion is tracked in VALIDATION, COMPATIBILITY and POSTGRES-VERSIONS;
+> planned features and workflow definitions are not test passes.
+
 - 작성일: 2026-12-03 (Asia/Seoul)
 - 단계: 1 / 기획 기준선 0.1 / 구현 및 지원 완료를 선언하지 않음
 - 제품: `jdbc-for-rust`, 독립 Rust 라이브러리와 Java JDBC worker
@@ -47,7 +51,7 @@
 | R12 | JDBC 취소와 강제 종료 | T12 | 실행 중 제어 요청 수신, 요청/완료 구분, 제한시간 후 kill·wait |
 | R13 | 쿼리 timeout과 연결 timeout 분리 | T13 | 각각 독립 설정·오류 종류, 후속 연결 상태 검증 |
 | R14 | 세션 직렬화와 연결 간 격리 | T14 | 같은 세션 busy 거부, 다른 세션 독립 실행, stale handle 거부 |
-| R15 | auto-commit·commit·rollback | T15 | 별도 관찰 세션에서 가시성 검증; 암묵적 commit 없음 |
+| R15 | auto-commit·commit·rollback | T15 | 별도 관찰 세션 가시성 검증; bridge가 임의 commit하지 않음, vendor DDL 경계는 Unknown 정책 |
 | R16 | 종료·Drop·장애 정리 | T16 | 정상/오류/취소/EOF/kill 뒤 자원 수 회복, child reap |
 | R17 | SQLState/vendor code·안전한 오류 | T17 | 실제 SQL 오류 값 보존, 비밀번호·토큰·URL 비밀 유출 없음 |
 | R18 | TLS 인증서·호스트 검증 | T18 | 신뢰된 연결 성공, 미신뢰/만료/호스트 불일치 실패 |
@@ -132,3 +136,33 @@ Windows는 `.exe`, classpath separator, Unicode path, 실행 중 파일 잠금, 
 실패마다 requirement ID, 재현 명령, expected/actual, 증거 파일, 원인 분류, 담당, 재시험을 기록한다. 설계가 모순되거나 목표를 증명할 수 없으면 **계획 결함**으로 분류하고 1→2→3을 수정한 다음 코드 지시를 낸다. 설계와 검증법이 적절한데 코드가 따르지 않으면 **개발 결함**으로 4를 반복한다. 환경 부재는 **검증 대기**로 기록하며 완료로 바꾸지 않는다. 목표를 못 맞춘다는 이유만으로 기준을 조용히 낮추지 않는다.
 
 검토자는 메인 에이전트다. 하위 에이전트 간 API·코드 충돌은 메인이 중재한다. 기능별 agent가 worktree에서 작업하고 테스트 결과·commit·미해결점을 전달한다. 메인은 실제 diff와 테스트를 검토한 뒤 develop로 통합한다.
+
+## 9. 범위 확장 기준선 0.2 — 여러 JDBC 드라이버 재사용
+
+2026-12-03 추가 사용자 요구: PostgreSQL 10부터 최신 버전, Oracle 19c/26ai, SQLite, 가능한 NoSQL/GraphDB를 대상으로 한다. 이는 기존 PostgreSQL 우선 구현 순서는 유지하되 PostgreSQL만 연결 가능한 제품 제한을 제거하는 요청이다. transport/JVM/값/수명은 공통으로 유지하고 SQL dialect·vendor capability·검증 조합을 분리한다. 0.1 문서의 “초기 PostgreSQL 한정”은 최초 검증 기준이라는 뜻으로 갱신하며 전체 제품 범위 제한으로 적용하지 않는다.
+
+| ID | 목표 | 테스트 | 합격 조건 |
+|---|---|---|---|
+| R31 | 공통 JDBC transport와 dialect 분리 | T31 | PG/SQLite/Oracle/generic JDBC URL별 dialect, 단일문장 guard, 기존 PG 회귀 통과 |
+| R32 | SQLite 파일 DB 실제 실행 | T32 | Xerial 고정 JAR로 macOS/Windows 연결·조회·64-bit정수·TEXT·BLOB·NULL·paging·tx·metadata·close 검증 |
+| R33 | Oracle 19c/26ai 지원 준비 | T33 | Thin URL과 Oracle dialect, 라이선스·JAR·DB버전 matrix; 실제 서버 부재는 Pending이며 지원 PASS 금지 |
+| R34 | PostgreSQL 10..최신 버전 matrix | T34 | DB major별 연결/타입/tx/cancel/metadata/TLS evidence, 한 버전 성공을 전체로 일반화하지 않음 |
+| R35 | NoSQL/GraphDB JDBC 확장 | T35 | JAR+class+URL 등록 허용, capability Unknown과 SQL/query-language 범위 명시; 실제 driver/DB 없으면 Experimental |
+
+SQLite는 동적 타입·NUMERIC affinity·날짜 storage 규칙이 PostgreSQL과 다르다. DB 자체가 REAL로 저장한 값을 원래 arbitrary-precision decimal이라고 주장하지 않는다. 정확한 decimal 원문이 필요한 경우 TEXT storage와 명시적인 앱 타입 계약을 사용한다. Oracle 특수타입·PL/SQL·Graph query language는 개별 adapter 검증 전 지원 완료로 표시하지 않는다.
+
+## 10. GraphDB 증거 확장 — 기준선 0.3
+
+R36/T36: 공식 Neo4j JDBC full-bundle와 Neo4j 5.x/Java17 실제 로컬 서버로 opt-in SQL→Cypher 번역, scalar·NULL·정수 정밀도, JDBC metadata, commit/rollback 관찰을 검증한다. 서버는 독립 임시 데이터 경로와 loopback listener만 사용한다. driver/server/runtime SHA와 라이선스 출처를 기록하고 제품에 서버를 번들하지 않는다.
+
+R37/T37: native Cypher는 SQL parser 우회를 일반 제공하지 않는다. 안전한 단일 read subset을 구조적으로 검증할 수 있는 경우에만 명시적 별도 API로 제안한다. 그래프 node/relationship/path 시각화와 임의 procedure 실행은 후속 기능이며 scalar projection을 우선한다.
+
+R38/T38: Oracle19c/26ai는 사용자가 제공한 실제 endpoint와 Thin JDBC로 실행하는 opt-in 통합 테스트를 작성한다. 환경 부재는 Pending을 유지하고 driver 로딩/문법 테스트를 서버 검증으로 대체하지 않는다.
+
+## 11. 문서형 scalar 읽기 검증 R39/T39
+
+PostgreSQL JSON/JSONB/UUID 및 SQLite JSON TEXT는 text Value로 전달하되 JDBC code/type_name을 원래 column metadata에 보존한다. JSON 내부 큰 정수/소수는 Rust f64나 Java double로 파싱하지 않는다. JSONB의 서버 정규화 결과와 JSON 원문 보존 차이를 명시한다. SQL NULL과 JSON null을 구별하고 Unicode/공백/중복 key/숫자 정밀도, cell/page cap, 오류 후 재사용을 실제 DB로 검증한다. 허용되지 않은 vendor OTHER에 일반 toString fallback을 추가하지 않는다.
+
+## 12. 단계5 교정 기준선 — 기존 R08/R11/R13/R15/R19/R28
+
+ManualFailed는 명시 rollback 전 일반execute/metadata/commit/auto-commit설정으로 해제되지 않는다. Oracle DML은 기존 수동 상태를 유지하되 AST에서 DDL/불확실 경계로 분류한 문장은 성공·실패 시도 모두 Unknown으로 남긴다. 이는 ConnectionState::Broken 강제종료와 다르며, ready 연결에서 결과를 별도관찰하고 명시commit/rollback으로 상태를 정리한다. metadata query_timeout은 JDBC 호출이 Statement를 노출하기 전부터 supervisor 기한으로 적용하고, 만료시 강제종료/Unknown outcome을 검증한다. capability는 adapter/driver의 조건부 기능이며 버전별실행PASS와 구분한다.
