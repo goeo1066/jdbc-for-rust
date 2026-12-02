@@ -123,3 +123,14 @@ UI만 단일 문장 검증하면 다른 Rust 소비자는 다중문장을 보낼
 - `docs/VALIDATION.md`에서 미구현·실패·미검증을 추적한다. 계획만으로 PASS로 변경하지 않는다.
 
 문서 단계 1→2→3의 범위·정합성 검토는 완료했다. 메인 리뷰 후 개발을 지시하며, 실제 요구사항 달성 여부는 단계 4 구현·단계 5 증거 검토에서 결정한다.
+
+## 6. 범위 확장 0.2 재검토 (1→2→3)
+
+1단계 R31..R35를 추가하고 2단계16절과 API additive 변경에 연결했다. 기존 PG-only URL 거부는 재사용 JDBC 목표와 불합치하므로 제거한다. PostgreSQL에만 필요한 timeout property와 물음표 token 해석은 vendor adapter로 이동한다. R01..R30의 resource·secret·framing·transaction 검증은 DB확장 때문에 완화하지 않는다.
+
+- [Xerial SQLite JDBC](https://github.com/xerial/sqlite-jdbc): 여러 OS native를 포함하는 JDBC driver이며 실제 target 조합을 별도로 시험한다.
+- [Xerial JDBC4Connection 3.54.1.0](https://github.com/xerial/sqlite-jdbc/blob/3.54.1.0/src/main/java/org/sqlite/jdbc4/JDBC4Connection.java): four-argument prepared statement 경로를 유지할 수 있다.
+- [SQLite datatype 문서](https://sqlite.org/datatype3.html): affinity·storage class 차이에 따라 exact decimal 및 temporal 표현을 별도 검증한다.
+- [sqlparser dialect API](https://docs.rs/sqlparser/latest/sqlparser/dialect/index.html): PostgreSQL/SQLite/Oracle/Generic parser 선택을 transport와 분리한다.
+
+새로운 위험: SQLite64-bit값을 JDBC INTEGER 코드만 보고 i32로 읽는 손실, PostgreSQL property를 다른 driver에 주입하는 오류, Oracle dialect 존재를 실제19c/26ai 호환성으로 오인, GenericJDBC를 모든NoSQL쿼리언어지원으로 오인. 각각 T32/T31/T33/T35와 compatibility 상태로 방지한다. 이 기준선 검토 후 SQLite 구현·실연결 검증을 수행한다.

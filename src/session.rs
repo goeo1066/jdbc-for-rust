@@ -201,6 +201,7 @@ pub struct Session {
     capabilities: Capabilities,
     active_result: Option<ActiveResult>,
     max_frame: usize,
+    dialect: SqlDialect,
 }
 /// Independent control path; a cancellation request is not cancellation completion.
 #[derive(Clone)]
@@ -265,10 +266,10 @@ impl Session {
                 "worker/driver JAR missing or driver class empty",
             ));
         }
-        if !options.url.starts_with("jdbc:postgresql:") {
+        if !options.url.starts_with("jdbc:") {
             return Err(Error::new(
                 ErrorKind::Unsupported,
-                "only PostgreSQL has a validated SQL dialect adapter",
+                "connection URL must use the jdbc: scheme",
             ));
         }
         if driver.jars.len() > 64
@@ -441,12 +442,14 @@ impl Session {
                 true,
             ));
         }
+        let dialect = SqlDialect::from_jdbc_url(&options.url);
         let mut session = Self {
             shared,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             capabilities: Capabilities::default(),
             active_result: None,
             max_frame: runtime.max_frame_bytes,
+            dialect,
         };
         let jars: Vec<_> = driver
             .jars
@@ -525,7 +528,7 @@ impl Session {
                 true,
             )
         })?;
-        validate_single_statement(sql).map_err(|mut error| {
+        validate_statement(sql, self.dialect).map_err(|mut error| {
             error.session_state = self.state();
             error
         })?;
@@ -743,6 +746,9 @@ impl Session {
     pub fn rollback(&mut self) -> Result<()> {
         self.transaction("rollback", json!({}))
     }
+    pub fn dialect(&self) -> SqlDialect {
+        self.dialect
+    }
     pub fn capabilities(&self) -> &Capabilities {
         &self.capabilities
     }
@@ -842,6 +848,9 @@ fn read_frame(reader: &mut impl Read, max: usize) -> std::io::Result<Json> {
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSON frame"))
 }
 pub fn validate_single_statement(sql: &str) -> Result<()> {
+    validate_statement(sql, SqlDialect::PostgreSql)
+}
+pub fn validate_statement(sql: &str, selected: SqlDialect) -> Result<()> {
     use sqlparser::ast::Statement;
     if sql.len() > 8 * 1024 * 1024 {
         return Err(Error::new(
@@ -850,8 +859,13 @@ pub fn validate_single_statement(sql: &str) -> Result<()> {
         ));
     }
     use sqlparser::tokenizer::{Token, Tokenizer};
-    let dialect = sqlparser::dialect::PostgreSqlDialect {};
-    let tokens = Tokenizer::new(&dialect, sql)
+    let dialect: Box<dyn sqlparser::dialect::Dialect> = match selected {
+        SqlDialect::PostgreSql => Box::new(sqlparser::dialect::PostgreSqlDialect {}),
+        SqlDialect::SQLite => Box::new(sqlparser::dialect::SQLiteDialect {}),
+        SqlDialect::Oracle => Box::new(sqlparser::dialect::OracleDialect {}),
+        SqlDialect::Generic => Box::new(sqlparser::dialect::GenericDialect {}),
+    };
+    let tokens = Tokenizer::new(dialect.as_ref(), sql)
         .tokenize()
         .map_err(|_| Error::new(ErrorKind::UnsupportedSqlSyntax, "SQL tokenization failed"))?;
     // JDBC uses ? binds and ?? to escape PostgreSQL question-mark operators.
@@ -859,7 +873,7 @@ pub fn validate_single_statement(sql: &str) -> Result<()> {
     let mut adapted = Vec::with_capacity(tokens.len());
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
-        if token == Token::Question {
+        if selected == SqlDialect::PostgreSql && token == Token::Question {
             if matches!(
                 tokens.peek(),
                 Some(Token::Question | Token::QuestionAnd | Token::QuestionPipe)
@@ -872,14 +886,14 @@ pub fn validate_single_statement(sql: &str) -> Result<()> {
             adapted.push(token);
         }
     }
-    let statements = sqlparser::parser::Parser::new(&dialect)
+    let statements = sqlparser::parser::Parser::new(dialect.as_ref())
         .with_tokens(adapted)
         .with_recursion_limit(64)
         .parse_statements()
         .map_err(|_| {
             Error::new(
                 ErrorKind::UnsupportedSqlSyntax,
-                "SQL is not supported by the PostgreSQL statement parser",
+                "SQL is not supported by the selected dialect parser",
             )
         })?;
     if statements.len() != 1 {
@@ -915,6 +929,21 @@ mod tests {
         assert!(validate_single_statement("BEGIN").is_err());
         assert!(validate_single_statement("SELECT ?::text, ?::numeric").is_ok());
         assert!(validate_single_statement("SELECT '{}'::jsonb ?? 'key'").is_ok());
+    }
+    #[test]
+    fn dialect_specific_single_statement_validation() {
+        for (sql, dialect) in [
+            ("SELECT ? FROM dual", SqlDialect::Oracle),
+            ("SELECT ?", SqlDialect::SQLite),
+            ("SELECT 1", SqlDialect::Generic),
+            ("PRAGMA table_info('items')", SqlDialect::SQLite),
+        ] {
+            assert!(
+                validate_statement(sql, dialect).is_ok(),
+                "{dialect:?}: {sql}"
+            );
+            assert!(validate_statement(&format!("{sql}; SELECT 2"), dialect).is_err());
+        }
     }
     #[test]
     fn invalid_frame() {

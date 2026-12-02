@@ -216,3 +216,16 @@ the exported `validate_single_statement(sql)` helper but never bypass it.
 Unexpected additional results are errors; they must not be reported as rollback
 or absence of side effects. Version pins and exact artifact hashes are completed
 by implementation and tests, never invented in planning documents.
+
+## 10. 다중 JDBC adapter additive 계약 (기준선 0.2)
+
+기존 public struct 필드를 변경하지 않는다. 다음 API를 추가한다.
+
+```rust
+pub enum SqlDialect { PostgreSql, SQLite, Oracle, Generic }
+impl SqlDialect { pub fn from_jdbc_url(url: &str) -> Self; }
+pub fn validate_statement(sql: &str, dialect: SqlDialect) -> Result<()>;
+impl Session { pub fn dialect(&self) -> SqlDialect; }
+```
+
+`validate_single_statement(sql)`은 기존 PostgreSQL 의미를 유지한다. Session::execute는 자신의 URL에서 선택한 dialect로 내부 검증한다. `jdbc:` URL은 driver가 acceptsURL/connect로 최종 검증하며 Generic URL도 연결 시도 가능하다. Generic은 실검증 지원 선언이 아니며 generic SQL parser에 없는 query language는 명시 미지원이다. Oracle19c/26ai, PostgreSQL10..최신 전체 지원은 각 서버·JAR·OS evidence를 갖춘 후만 선언한다.

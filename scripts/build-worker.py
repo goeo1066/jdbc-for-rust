@@ -19,6 +19,7 @@ URL = f'https://repo.maven.apache.org/maven2/com/google/code/gson/gson/{VERSION}
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java-home', type=Path, default=os.environ.get('JAVA_HOME'))
+    parser.add_argument('--with-test-fixtures', action='store_true')
     parser.add_argument('--output', type=Path, default=ROOT / 'target' / 'worker')
     args = parser.parse_args()
     output = args.output.resolve()
@@ -56,6 +57,12 @@ def main():
     notices += '\n\n' + license_bytes.decode('utf-8')
     (output / 'THIRD_PARTY_NOTICES').write_text(f'Gson {VERSION}\n{URL}\nSHA-256: {SHA256}\nhttps://github.com/google/gson\nLicense: Apache-2.0\n\n{notices}', encoding='utf-8')
     (output / 'dependency-lock.json').write_text(json.dumps({'gson': {'version': VERSION, 'url': URL, 'sha256': SHA256}, 'java_release': 17}, indent=2) + '\n', encoding='utf-8')
+    if args.with_test_fixtures:
+        fixture = ROOT / 'target' / 'test-fixtures'
+        fixture_classes = fixture / 'classes'
+        fixture_classes.mkdir(parents=True, exist_ok=True)
+        subprocess.run([javac, '--release', '17', '-d', str(fixture_classes), *map(str, sorted((ROOT / 'tests' / 'fixtures').glob('*.java')))], check=True)
+        subprocess.run([jar, '--create', '--file', str(fixture / 'jdbc-fixtures.jar'), '-C', str(fixture_classes), '.'], check=True)
     print(f'Worker built: {output / "jdbc-worker.jar"}')
 
 if __name__ == '__main__':
