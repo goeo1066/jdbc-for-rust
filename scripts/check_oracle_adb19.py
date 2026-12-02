@@ -7,10 +7,12 @@ import re
 import secrets
 import shutil
 import subprocess as sp
+import sys
 import tempfile
 import time
 import urllib.request
-from check_oracle_free import DIGEST, DRIVER, ROOT
+sys.dont_write_bytecode = True
+from check_oracle_free import DIGEST, DRIVER, ROOT, build_client_runtime, write_evidence
 
 IMAGE = "container-registry.oracle.com/database/adb-free@sha256:ce6c0f382de62571eab7112af026717882ba66f6fea44bfca27f6a178d10ba21"
 WALLET = "/u01/app/oracle/wallets/tls_wallet"
@@ -26,6 +28,7 @@ def main():
     java = Path(env["JAVA_HOME"], "bin")
     with tempfile.TemporaryDirectory(prefix="adb-jdbc-") as directory:
         tmp = Path(directory)
+        client_java = build_client_runtime(env["JAVA_HOME"], tmp)
         jar = tmp / "ojdbc17.jar"
         urllib.request.urlretrieve(DRIVER, jar)
         if hashlib.sha256(jar.read_bytes()).hexdigest() != DIGEST:
@@ -83,7 +86,7 @@ exit
             sp.run([java/"keytool", "-genkeypair", "-alias", "unrelated", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=unrelated.invalid", "-validity", "1", "-keystore", tmp/"wrong.p12", "-storetype", "PKCS12", "-storepass:env", "JDBC_TEST_ORACLE_TRUST_PASSWORD"], env=env, check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
             env["JDBC_TEST_ORACLE_WRONG_TRUSTSTORE"] = str(tmp/"wrong.p12")
             port=sp.check_output(["docker","port",name,"1522/tcp"],text=True).strip().rsplit(":",1)[1]
-            env.update(JDBC_TEST_ORACLE_JAR=str(jar),JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@tcps://localhost:{port}/{service[1]}",JDBC_TEST_ORACLE_USER="JDBC_MATRIX",JDBC_TEST_ORACLE_PASSWORD=app_password,JDBC_TEST_ORACLE_TRUSTSTORE=str(tmp/"test.p12"),JDBC_TEST_JAVA=str(java/"java"),JDBC_TEST_WORKER=str(ROOT/"target/worker/jdbc-worker.jar"))
+            env.update(JDBC_TEST_ORACLE_JAR=str(jar),JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@tcps://localhost:{port}/{service[1]}",JDBC_TEST_ORACLE_USER="JDBC_MATRIX",JDBC_TEST_ORACLE_PASSWORD=app_password,JDBC_TEST_ORACLE_TRUSTSTORE=str(tmp/"test.p12"),JDBC_TEST_JAVA=str(client_java),JDBC_TEST_WORKER=str(ROOT/"target/worker/jdbc-worker.jar"))
             if dn:env["JDBC_TEST_ORACLE_SERVER_DN"]=dn[1]
             # In-band did not fix this endpoint. Keep the driver's default and record
             # the observed sleep behavior rather than claiming cancellation succeeded.
@@ -94,6 +97,7 @@ exit
             env.pop("JDBC_TEST_ORACLE_TRUSTSTORE")
             env["JDBC_TEST_ORACLE_PEM"]=(tmp/"trust.pem").as_uri()
             sp.run(["cargo","test","--locked","--test","oracle","oracle_exact_types_metadata_and_observer_transactions","--","--ignored"],env=env,cwd=ROOT,check=True,timeout=600)
+            write_evidence("oracle-adb19-linux-x64", "Oracle19c ADB Free TCPS PKCS12+PEM", IMAGE, client_java, jar)
         finally:
             sp.run(["docker","rm","-f",name],check=False,stdout=sp.DEVNULL)
 

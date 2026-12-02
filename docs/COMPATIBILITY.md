@@ -14,8 +14,8 @@ results, separate from the frozen42.7.15 matrix below.
 |---|---|---|---|---|---|---|---|
 | PostgreSQL10.23/11.22/12.22/13.23/14.25/15.20/16.16/17.12/18.7/19.0 / pgJDBC42.7.15 | PASS macOS named versions | PASS listed scalar/JSON/UUID set | PASS independent observer | PASS tested metadata; broader inventory pending | PASS explicit cancel, worker timer, force-close | PASS actual JDBC verify-full, wrongCA/hostname | PASS native baseline [46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583); ten-version matrix remains macOS-only |
 | SQLite 3.54.1 / Xerial 3.54.1.0 | PASS file DB | PASS i64/Text/BLOB/NULL, SQLite storage semantics | PASS observer commit/rollback | PASS tables/columns/PK | PASS CPU recursive query cancel and worker timer; race/reuse test | Not applicable to local file | PASS actual native suite [46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583) |
-| Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | PASS actual ADB TCPS | Pending |
-| Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | Pending TCPS | Pending |
+| Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux reduced JRE endpoint | PASS exact scalars, Unicode/RAW/small BLOB, bounded pages | PASS DML observer and DDL state suite | PASS Columns | PASS CPU cancel/reuse, hard deadline/force; sleep cooperative cancel limited | PASS PKCS12+PEM; wrong trust/DN/host rejected | Pending native Oracle endpoint |
+| Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux reduced JRE endpoint | PASS exact scalars, Unicode/RAW/small BLOB, bounded pages | PASS DML observer and DDL state suite | PASS Columns | PASS explicit cancel/reuse and hard deadline/force paths | Pending TCPS | Pending native Oracle endpoint |
 | Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | PASS scalar suite [46935225561](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225561) |
 | Other JDBC / NoSQL / GraphDB | Experimental registration/connection | Unknown | Unknown | Unknown | Unknown | Unknown | Unknown |
 
@@ -26,10 +26,10 @@ installation folder; spaces, Unicode DB/JAR paths and the tested long driver
 path pass. Full Unicode runtime installation is an observed limitation, with
 separate research that does not change this support declaration.
 
-The Oracle rows intentionally retain the last integrated endpoint evidence;
-the current expanded Oracle verification is awaiting the runtime owner's final
-source/run reconciliation. Do not infer new Oracle TLS/metadata/timeout coverage
-from the PG/SQLite native matrix.
+The Oracle rows use the final reduced-runtime Linux endpoint evidence at
+`8723100cd539c7a9436965e22eca53ec4a91cf4d`, linked below. Oracle native
+macOS/Windows endpoints and26ai TCPS remain unverified; the PG/SQLite native
+matrix does not establish those combinations.
 
 PostgreSQL scalar coverage: SQL NULL, empty text, Korean/emoji, i64 min/max,
 38+ significant decimal digits/scale, boolean, date, time, timestamp,
@@ -120,3 +120,13 @@ cell cap and recovery, Tables metadata and unsupported manual-transaction guard
 are covered. No additional JRE modules were needed. Authentication/TLS, native
 macOS/Windows Cassandra clients, collections/UDT, broader CQL and multi-node
 operation are not claimed. See [Cassandra scope and reproduction](CASSANDRA.md).
+## Oracle operational gates on the product module set
+
+Source `8723100cd539c7a9436965e22eca53ec4a91cf4d`, ojdbc17 23.26.4.0.0,
+Temurin17 on Linux x86_64: [19c TCPS](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949963733)
+passed 8 PKCS12 tests and 1 PEM test; [26ai TCP](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949964034)
+passed 7 tests. Every worker used the unchanged reduced jlink module list.
+[Operational scope and artifact links](ORACLE-OPERATIONS.md) distinguish the
+actual cancel/reuse paths from requested-but-completed 19c sleep and hard
+Timeout/Broken/Unknown outcomes. Oracle capability remains Unknown; these
+observations are not unconditional cancellation guarantees.
