@@ -293,6 +293,18 @@ fn oracle_unicode_raw_blob_bindings_pages_and_error_reuse() {
             .unwrap_err();
         assert_eq!(error.kind, ErrorKind::ValueTooLarge);
         assert_eq!(s.state().connection, ConnectionState::Ready);
+        let binary_error = s
+            .execute(
+                &format!("SELECT B FROM {table}"),
+                &[],
+                ExecuteOptions {
+                    max_cell_bytes: 4,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(binary_error.kind, ErrorKind::ValueTooLarge);
+        assert_eq!(s.state().connection, ConnectionState::Ready);
         assert_eq!(
             rows(&mut s, "SELECT 1 FROM dual")[0][0],
             Value::Decimal("1".into())

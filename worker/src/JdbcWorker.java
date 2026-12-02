@@ -384,9 +384,11 @@ public final class JdbcWorker {
       long rowLimit = number(body, "row_limit", 1, Integer.MAX_VALUE - 1);
       statement.setMaxRows((int) rowLimit + 1);
       long timeout = number(body, "query_timeout_ms", 0, Integer.MAX_VALUE);
-      // pgJDBC's native timer uses the same SQLState as user cancel. Our independent
+      // pgJDBC and Oracle native timers are ambiguous with user cancel. Our independent
       // timer records the first cause before cancel, preserving an unambiguous category.
-      statement.setQueryTimeout(product.equals("PostgreSQL") ? 0 : (int) ((timeout + 999) / 1000));
+      statement.setQueryTimeout(
+          (product.equals("PostgreSQL") || product.equals("Oracle"))
+              ? 0 : (int) ((timeout + 999) / 1000));
       timer = deadline(operation, timeout);
       JsonArray parameters = body.getAsJsonArray("parameters");
       for (JsonElement parameter : parameters) bind(statement, parameter.getAsJsonObject());
@@ -451,6 +453,14 @@ public final class JdbcWorker {
           case "timestamp_tz" -> OffsetDateTime.parse(p.getAsString());
           default -> throw new Problem("unsupported", "unsupported parameter type");
         };
+    // Oracle rejects byte[] + Types.BLOB in setObject (ORA-17004). Use the
+    // standard BLOB-specific binding without changing RAW/VARBINARY semantics.
+    if (product.equals("Oracle") && type == Types.BLOB && value instanceof byte[] bytes) {
+      if (scale != 0 && scale != bytes.length)
+        throw new Problem("invalid_argument", "BLOB length differs from supplied bytes");
+      statement.setBlob(index, new ByteArrayInputStream(bytes), bytes.length);
+      return;
+    }
     try {
       statement.setObject(index, value, type, scale);
     } catch (SQLFeatureNotSupportedException unsupported) {
@@ -738,7 +748,7 @@ public final class JdbcWorker {
   }
 
   static ScheduledFuture<?> deadline(Operation operation, long timeout) {
-    if (!product.equals("SQLite") && !product.equals("PostgreSQL")) return null;
+    if (!product.equals("SQLite") && !product.equals("PostgreSQL") && !product.equals("Oracle")) return null;
     long started = System.nanoTime();
     // SQLite resets a pre-execution interrupt when its VM starts. Reassert cancellation
     // only for this active generation until JDBC returns; never target the next query.
@@ -931,6 +941,8 @@ public final class JdbcWorker {
       if (error instanceof SQLException && operation != null) {
         if (operation.timedOut) kind = "timeout";
         else if (operation.cancelled && product.equals("SQLite") && vendor != null && vendor == 9)
+          kind = "cancelled";
+        else if (operation.cancelled && product.equals("Oracle") && vendor != null && vendor == 1013)
           kind = "cancelled";
       }
       if (operation != null && (operation.implicitCommitPossible || operation.cleanupUncertain))

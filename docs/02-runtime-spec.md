@@ -270,3 +270,11 @@ to the same restricted application schema. Bounded cancellation tests cap waits
 and accept no silent retries or automatic replay. Driver SQL failure must retain
 its SQLState/vendor code; supervisor termination must be Broken/Unknown instead
 of claiming a confirmed rollback. TLS failures are isolated failed connects.
+
+Observed26ai ojdbc17 uses SQLTimeoutException/72000/1013 even for explicit cancel.
+Oracle therefore joins the generation-checked independent deadline path: its
+native timer is disabled and first intent distinguishes Timeout from Cancelled,
+while SQLState/vendor codes survive. Bytes bound explicitly as BLOB use setBlob
+with their exact length on Oracle; RAW remains the ordinary VARBINARY binding.
+A supplied nonzero BLOB length must equal the actual bytes. These changes follow
+actual failures in run46938925894 and require both Oracle version reruns.
