@@ -16,8 +16,9 @@ JDBC drivers or a stable production release.
 - SQLite: file-based Xerial JDBC connections, scalar/BLOB results, prepared
   parameters, pagination, table/column/primary-key metadata, transactions,
   cancellation and worker-enforced query deadlines.
-- Oracle19c ADB (TCPS) and26ai Free: named Linux/Java17/ojdbc17 endpoint suites
-  passed, including DDL-state observers at ecb20fd; see exact compatibility runs.
+- Oracle19c ADB (TCPS) and26ai Free: named Linux/reduced-Java17/ojdbc17 endpoint suites
+  passed at8723100, including bounded operations, cancellation/deadline outcomes
+  and DDL-state observers; see [exact scope](docs/ORACLE-OPERATIONS.md).
 - Neo4j: opt-in scalar SQL translation through the official JDBC driver; native
   Cypher and graph-object results are outside the current API.
 - Cassandra: the named real-server suite verifies its narrow scalar CQL adapter;
