@@ -194,6 +194,8 @@ public final class JdbcWorker {
         if (enabled && !connection.getAutoCommit() && !tx.equals("manual_idle"))
           throw new Problem("invalid_argument", "commit or rollback before enabling auto-commit");
         connection.setAutoCommit(enabled);
+        if (connection.getAutoCommit() != enabled)
+          throw new Problem("unsupported", "driver did not switch transaction mode");
         tx = enabled ? "auto_commit" : "manual_idle";
         yield object();
       }
@@ -310,7 +312,9 @@ public final class JdbcWorker {
             || (product.equals("Oracle")
                 && driverClass.getName().equals("oracle.jdbc.OracleDriver"))
             || (product.equals("Neo4j")
-                && driverClass.getName().equals("org.neo4j.jdbc.Neo4jDriver"));
+                && driverClass.getName().equals("org.neo4j.jdbc.Neo4jDriver"))
+            || (product.equals("Cassandra")
+                && driverClass.getName().equals("com.ing.data.cassandra.jdbc.CassandraDriver"));
     if (md != null && knownAdapter) {
       try {
         caps.addProperty("transactions", md.supportsTransactions() ? "supported" : "unsupported");

@@ -1,0 +1,31 @@
+name: Cassandra scalar CQL compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/feature/cassandra']
+    paths: ['scripts/check_cassandra.py', '.github/workflows/cassandra.yml', 'tests/cassandra.rs', 'worker/**', 'src/**']
+permissions:
+  contents: read
+jobs:
+  cassandra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build JDBC worker
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+          python3 scripts/build-worker.py
+      - name: Verify CQL against Cassandra with the packaged Java module set
+        run: python3 scripts/check_cassandra.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cassandra-linux-x64
+          path: target/platform-evidence/cassandra-linux-x64.json
