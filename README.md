@@ -15,8 +15,8 @@ JDBC drivers or a stable production release.
 - SQLite: file-based Xerial JDBC connections, scalar/BLOB results, prepared
   parameters, pagination, table/column/primary-key metadata, transactions,
   cancellation and worker-enforced query deadlines.
-- Oracle 19c/26ai: Thin driver registration and Oracle SQL grammar routing are
-  available; real Oracle server compatibility remains unverified.
+- Oracle19c ADB (TCPS) and26ai Free: named Linux/Java17/ojdbc17 endpoint suites
+  passed; see compatibility runs for exact scope. New DDL-state tests require reruns.
 - Other JDBC drivers: registration/connection uses the common bridge, with a
   generic SQL grammar and unknown capabilities. Cypher, Gremlin and other
   non-SQL query languages need dedicated adapters and are not promised.
@@ -169,5 +169,5 @@ Neo4j uses the official JDBC full-bundle with explicit
 `enableSQLTranslation=true` in connection properties. The existing SQL API
 remains a single-statement interface; native Cypher and graph-object rendering
 are not enabled. See [Neo4j/Oracle test setup](docs/NEO4J-AND-ORACLE-TESTING.md)
-for version-specific evidence, limits and opt-in endpoint tests. Oracle19c/26ai
-remain unverified until the real endpoint suite passes for each version.
+for version-specific evidence, limits and opt-in endpoint tests. Oracle endpoint
+passes do not certify GUI behavior, every vendor type or TCPS on26ai.

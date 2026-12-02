@@ -293,10 +293,8 @@ fn cancellation_timeout_and_force_close() {
             },
         )
         .unwrap_err();
-    assert!(matches!(
-        error.kind,
-        ErrorKind::Cancelled | ErrorKind::Timeout
-    ));
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert_eq!(error.sql_state.as_deref(), Some("57014"));
     let killer = s.cancellation_handle();
     let worker = thread::spawn(move || {
         let error = s

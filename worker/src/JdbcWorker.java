@@ -46,6 +46,7 @@ public final class JdbcWorker {
     volatile boolean cancelled;
     volatile boolean timedOut;
     volatile boolean implicitCommitPossible;
+    volatile boolean cleanupUncertain;
 
     Operation(String id) {
       this.id = id;
@@ -219,7 +220,12 @@ public final class JdbcWorker {
         if (string(body, "policy").equals("reject_if_pending")
             && !tx.equals("auto_commit")
             && !tx.equals("manual_idle")) throw new Problem("busy", "transaction is pending");
-        cleanupConnection();
+        SQLException cleanupError = cleanupConnection();
+        if (cleanupError != null) {
+          operation.cleanupUncertain = true;
+          broken = true;
+          throw cleanupError;
+        }
         closed = true;
         yield object();
       }
@@ -381,7 +387,9 @@ public final class JdbcWorker {
       long rowLimit = number(body, "row_limit", 1, Integer.MAX_VALUE - 1);
       statement.setMaxRows((int) rowLimit + 1);
       long timeout = number(body, "query_timeout_ms", 0, Integer.MAX_VALUE);
-      statement.setQueryTimeout((int) ((timeout + 999) / 1000));
+      // pgJDBC's native timer uses the same SQLState as user cancel. Our independent
+      // timer records the first cause before cancel, preserving an unambiguous category.
+      statement.setQueryTimeout(product.equals("PostgreSQL") ? 0 : (int) ((timeout + 999) / 1000));
       timer = deadline(operation, timeout);
       JsonArray parameters = body.getAsJsonArray("parameters");
       for (JsonElement parameter : parameters) bind(statement, parameter.getAsJsonObject());
@@ -733,7 +741,7 @@ public final class JdbcWorker {
   }
 
   static ScheduledFuture<?> deadline(Operation operation, long timeout) {
-    if (!product.equals("SQLite")) return null;
+    if (!product.equals("SQLite") && !product.equals("PostgreSQL")) return null;
     long started = System.nanoTime();
     // SQLite resets a pre-execution interrupt when its VM starts. Reassert cancellation
     // only for this active generation until JDBC returns; never target the next query.
@@ -803,29 +811,39 @@ public final class JdbcWorker {
     }
   }
 
-  static void cleanupConnection() {
+  static SQLException cleanupConnection() {
+    SQLException failure = null;
     try {
       closeCursor();
-    } catch (Exception ignored) {
+    } catch (Exception error) {
+      failure = cleanupFailure(error);
     }
     Connection c = connection;
     connection = null;
     if (c != null) {
       try {
         if (!c.getAutoCommit()) c.rollback();
-      } catch (Exception ignored) {
+      } catch (Exception error) {
+        if (failure == null) failure = cleanupFailure(error);
       }
       try {
         c.close();
-      } catch (Exception ignored) {
+      } catch (Exception error) {
+        if (failure == null) failure = cleanupFailure(error);
       }
     }
     if (driverLoader != null)
       try {
         driverLoader.close();
-      } catch (Exception ignored) {
+      } catch (Exception error) {
+        if (failure == null) failure = cleanupFailure(error);
       }
     tx = "unknown";
+    return failure;
+  }
+
+  static SQLException cleanupFailure(Exception error) {
+    return error instanceof SQLException sql ? sql : new SQLException("JDBC cleanup failed", error);
   }
 
   static void cleanupAfterFailure(String op, Throwable error) {
@@ -918,7 +936,8 @@ public final class JdbcWorker {
         else if (operation.cancelled && product.equals("SQLite") && vendor != null && vendor == 9)
           kind = "cancelled";
       }
-      if (operation != null && operation.implicitCommitPossible) known = false;
+      if (operation != null && (operation.implicitCommitPossible || operation.cleanupUncertain))
+        known = false;
       if (message == null) message = "JDBC operation failed";
       List<String> orderedSecrets = new ArrayList<>(SECRETS);
       orderedSecrets.sort(Comparator.comparingInt(String::length).reversed());

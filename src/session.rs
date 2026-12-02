@@ -165,17 +165,33 @@ impl Shared {
             .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
             .ok();
         let response = response?;
-        if response.get("ok").and_then(Json::as_bool) != Some(true) {
-            let wire = response.get("error").ok_or_else(|| {
-                self.failure(
+        let ok = match response.get("ok").and_then(Json::as_bool) {
+            Some(value) => value,
+            None => {
+                let _ = self.force_close();
+                return Err(self.failure(
                     ErrorKind::Protocol,
-                    "worker error response missing error",
+                    "invalid worker response status",
                     false,
-                )
-            })?;
-            let mut error: Error = serde_json::from_value(wire.clone()).map_err(|_| {
-                self.failure(ErrorKind::Protocol, "invalid worker error schema", false)
-            })?;
+                ));
+            }
+        };
+        if !ok {
+            let decoded = response
+                .get("error")
+                .cloned()
+                .and_then(|wire| serde_json::from_value::<Error>(wire).ok());
+            let mut error = match decoded {
+                Some(error) => error,
+                None => {
+                    let _ = self.force_close();
+                    return Err(self.failure(
+                        ErrorKind::Protocol,
+                        "invalid worker error schema",
+                        false,
+                    ));
+                }
+            };
             error.message = self.redact(&error.message);
             error.operation_id = Some(key);
             error.session_state = *self.state.lock().unwrap();
@@ -788,7 +804,12 @@ impl Session {
         if self.state().connection == ConnectionState::Broken {
             return self.shared.force_close();
         }
-        self.shared.request("close",json!({"policy":match policy{ClosePolicy::RollbackPending=>"rollback_pending",ClosePolicy::RejectIfPending=>"reject_if_pending"}}),self.shared.shutdown_timeout)?;
+        if let Err(mut error)=self.shared.request("close",json!({"policy":match policy{ClosePolicy::RollbackPending=>"rollback_pending",ClosePolicy::RejectIfPending=>"reject_if_pending"}}),self.shared.shutdown_timeout) {
+            if self.state().connection==ConnectionState::Broken {
+                let _=self.shared.force_close();error.session_state=self.state();
+            }
+            return Err(error);
+        }
         self.active_result = None;
         self.shared.force_close()
     }

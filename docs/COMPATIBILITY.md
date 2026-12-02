@@ -14,9 +14,9 @@ Host: macOS aarch64, Rust 1.98.1. Current repeat tests use Temurin
 | PostgreSQL 19 / pgJDBC 42.7.13 | PASS | PASS listed scalar set | PASS independent observer | PASS schemas/columns fixture; broader inventory pending | PASS pg_sleep cancel, JDBC timer, force close | PASS verify-full, wrong CA/hostname rejection | Pending native evidence |
 | SQLite 3.54.1 / Xerial 3.54.1.0 | PASS file DB | PASS i64/Text/BLOB/NULL, SQLite storage semantics | PASS observer commit/rollback | PASS tables/columns/PK | PASS CPU recursive query cancel and worker timer; race/reuse test | Not applicable to local file | Pending native evidence |
 | PostgreSQL 10–18 | Planned matrix | Pending each server major | Pending | Pending | Pending | Pending | Pending |
-| Oracle 19c / selected Thin JAR | Grammar/transport available, server untested | Pending | Pending | Pending | Pending | Pending TCPS | Pending |
-| Oracle 26ai / selected Thin JAR | Grammar/transport available, server untested | Pending | Pending | Pending | Pending | Pending TCPS | Pending |
-| Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | Pending |
+| Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer | PASS Columns | Pending | PASS actual ADB TCPS | Pending |
+| Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer | PASS Columns | Pending | Pending TCPS | Pending |
+| Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | PASS scalar suite run46933478799 |
 | Other JDBC / NoSQL / GraphDB | Experimental registration/connection | Unknown | Unknown | Unknown | Unknown | Unknown | Unknown |
 
 PostgreSQL scalar coverage: SQL NULL, empty text, Korean/emoji, i64 min/max,
@@ -73,3 +73,11 @@ content; SQLite JSONB blobs are not decoded by this feature. PG unlisted OTHER
 (e.g. point) remains Unsupported rather than using object.toString(). Bounded
 character readers limit worker/IPC output, not a promise that every JDBC driver
 streams an individual cell internally without buffering it.
+
+Parent-verified native endpoint runs (Java17, Linux client for Oracle):
+[Oracle19c ADB TCPS](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46933377361),
+[Oracle26ai Free](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46932330831),
+[Neo4j macOS/Windows](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46933478799).
+These certify the tests at those run commits, not GUI behavior, all vendor types,
+Oracle26TCPS or the newly added OracleDDL/state tests. The latter require reruns
+after the step5 correction commit. Neo4j remains scalar SQL translation coverage.
