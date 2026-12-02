@@ -13,7 +13,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-from urllib.parse import quote
 from package_runtime import build_bundle, download, fetch_jdk, host_target, safe_extract
 from verify_bundle import verify
 
@@ -26,7 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def call(command, *, env=None, quiet=False, timeout=900):
     result = subprocess.run([str(c) for c in command], cwd=ROOT, env=env, capture_output=quiet, text=True, timeout=timeout)
     if result.returncode:
-        raise RuntimeError(f'{Path(str(command[0])).name} failed with exit {result.returncode}')
+        detail = (result.stderr or result.stdout or '').strip() if quiet else ''
+        if env and env.get('JDBC_TEST_PASSWORD'):
+            detail = detail.replace(env['JDBC_TEST_PASSWORD'], '[REDACTED]')
+        raise RuntimeError(f'{Path(str(command[0])).name} failed with exit {result.returncode}: {detail[-4000:]}')
     return result
 
 
@@ -96,7 +98,9 @@ def native_run(args):
             call([pg / f'pg_ctl{suffix}', '-D', data, '-l', state / 'postgres.log', '-w', '-t', '30', 'start'], quiet=True)
             started = True
             base_url = f'jdbc:postgresql://localhost:{port}/postgres'
-            url = base_url + '?sslmode=verify-full&sslrootcert=' + quote(str(tls / 'ca.crt'), safe='')
+            # Pass TLS settings only through Properties. URL values override those
+            # properties, defeating wrong-CA tests and risking path decoding differences.
+            url = base_url
             env.update(JDBC_TEST_URL=url, JDBC_TEST_USER='jdbc_ci', JDBC_TEST_PASSWORD=password, JDBC_TEST_DRIVER_JAR=str(driver), JDBC_TEST_JAVA=str(jdk / 'bin' / f'java{suffix}'), JDBC_TEST_WORKER=str(ROOT / 'target' / 'worker' / 'jdbc-worker.jar'), JDBC_TEST_SSLROOTCERT=str(tls / 'ca.crt'), JDBC_TEST_WRONG_SSLROOTCERT=str(tls / 'other-ca.crt'))
             call([sys.executable, 'scripts/build-worker.py'], env=env)
             call(['cargo', 'test', '--locked', '--all-targets', '--', '--include-ignored'], env=env)
