@@ -39,7 +39,10 @@ def main():
             # The temporary application user has only the permissions required by the test.
             sql = f"""whenever sqlerror exit failure
 alter session set container=FREEPDB1;
-create user jdbc_matrix identified by "{password}" quota 10M on users;
+create user jdbc_matrix identified by "{password}";
+column matrix_ts new_value default_ts noprint
+select default_tablespace matrix_ts from dba_users where username='JDBC_MATRIX';
+alter user jdbc_matrix quota 10M on "&default_ts";
 grant create session, create table to jdbc_matrix;
 select banner_full from v$version;
 exit
