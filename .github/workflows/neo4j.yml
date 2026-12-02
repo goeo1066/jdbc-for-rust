@@ -1,0 +1,38 @@
+name: Native Neo4j scalar SQL compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop, 'codex/**']
+    paths: ['tests/neo4j.rs', 'scripts/ci_neo4j.py', '.github/workflows/neo4j.yml']
+  pull_request:
+    paths: ['tests/neo4j.rs', 'scripts/ci_neo4j.py', '.github/workflows/neo4j.yml']
+permissions:
+  contents: read
+concurrency:
+  group: neo4j-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+      - name: Run isolated server and actual JDBC suite
+        run: python scripts/ci_neo4j.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neo4j-${{ matrix.os }}
+          path: target/platform-evidence/neo4j-*.json
+          if-no-files-found: error

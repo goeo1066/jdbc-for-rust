@@ -92,3 +92,23 @@ and [Oracle value mapping](https://docs.oracle.com/en/database/oracle/oracle-dat
 provide driver selection guidance; Oracle's certification is separate from this
 library's endpoint evidence. TCPS, LOBs, timezone vendor codes, PL/SQL and Oracle
 cancellation require further dedicated coverage.
+
+## Dedicated native CI
+
+`.github/workflows/neo4j.yml` runs `scripts/ci_neo4j.py` separately from the
+PostgreSQL/SQLite suite. It downloads checksum-pinned server and driver artifacts,
+starts only a disposable loopback listener, executes the real scalar SQL suite,
+and terminates its own server process tree. macOS ARM64 and Windows x64 each
+produce an evidence JSON only after successful execution. Source changes and
+manual dispatch trigger checks; no scheduled maintenance job is installed.
+
+The Windows5.26.0 archive is pinned to SHA-256
+`ea9c98111b72310dab8ae00b7ae4d43df59a1ea82a490579b886bffb3e30de8f`,
+verified against the [official checksum](https://dist.neo4j.org/neo4j-community-5.26.0-windows.zip.sha256).
+The server runs with the documented console entry point, without installing a
+Windows service. [Windows installation](https://neo4j.com/docs/operations-manual/current/installation/windows/)
+
+Local script validation passed the real Neo4j suite in80.80seconds on the loaded
+macOS host. Windows execution remains pending until its workflow succeeds.
+This still does not claim native Cypher, graph visualization, Neo4j TLS or
+cooperative cancellation support.
