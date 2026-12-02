@@ -16,13 +16,13 @@ JDBC drivers or a stable production release.
   parameters, pagination, table/column/primary-key metadata, transactions,
   cancellation and worker-enforced query deadlines.
 - Oracle19c ADB (TCPS) and26ai Free: named Linux/Java17/ojdbc17 endpoint suites
-  passed; see compatibility runs for exact scope. New DDL-state tests require reruns.
+  passed, including DDL-state observers at ecb20fd; see exact compatibility runs.
 - Other JDBC drivers: registration/connection uses the common bridge, with a
   generic SQL grammar and unknown capabilities. Cypher, Gremlin and other
   non-SQL query languages need dedicated adapters and are not promised.
 
-PostgreSQL 10 through the latest major version is a target matrix, not a claim
-that a test against one server proves every version. See
+The named PostgreSQL10–19 patch versions passed the frozen macOS matrix.
+Other patches and platforms require their own evidence. See
 [validation evidence](docs/VALIDATION.md) and [compatibility](docs/COMPATIBILITY.md).
 
 ## Build
@@ -171,3 +171,8 @@ remains a single-statement interface; native Cypher and graph-object rendering
 are not enabled. See [Neo4j/Oracle test setup](docs/NEO4J-AND-ORACLE-TESTING.md)
 for version-specific evidence, limits and opt-in endpoint tests. Oracle endpoint
 passes do not certify GUI behavior, every vendor type or TCPS on26ai.
+
+The final macOS PostgreSQL10–19 matrix passed all80JDBC/TLS checks with one frozen
+worker and pgJDBC42.7.15. Exact patch versions, hashes, scope and limitations are
+listed in [POSTGRES-VERSIONS](docs/POSTGRES-VERSIONS.md). Native Windows evidence
+is tracked separately; a macOS version matrix is not a Windows execution claim.

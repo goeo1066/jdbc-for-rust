@@ -9,3 +9,17 @@ python scripts/check_postgres_version.py --pg-bin /path/to/postgres/bin --java /
 ```
 
 The JSON report records the server version, JDBC source revision and hashes of the worker and driver. The default driver matches the pinned pgJDBC artifact used by native CI. The tests cover typed query results, parameters, result limits, transactions observed from another connection, cancellation, SQL errors, and TLS certificate and hostname verification. A report is written only after the tests pass. PostgreSQL's [version policy](https://www.postgresql.org/support/versioning/) identifies which server majors still receive updates from PostgreSQL.
+
+The completed ten-version final-candidate evidence is in
+[POSTGRES-VERSIONS.md](POSTGRES-VERSIONS.md). Do not treat a version policy or an
+installed binary as a passed test. For repeatable verification, pin both inputs:
+
+```sh
+python scripts/check_postgres_version.py --pg-bin /path/to/postgres/bin --java /path/to/java --worker /path/to/frozen/jdbc-worker.jar --driver /path/to/postgresql.jar --expected-source FULL_COMMIT_SHA --expected-worker-sha256 WORKER_SHA256 --report target/evidence/postgres.json
+```
+
+Expected-source mode requires a clean checkout. Reports include host, Java
+version, source/driver/worker hashes and elapsed time. The script reuses native
+CI's pg_control helper (file-backed output avoids Windows inherited-pipe hangs)
+and workspace temporary-directory ACL handling. This script cleanup is separate
+from the frozen ten-version run, which used the earlier script at0bf1846.

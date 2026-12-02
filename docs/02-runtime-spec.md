@@ -1,5 +1,9 @@
 # JDBC for Rust — 2. 상세 기획·런타임 설계
 
+> Planning/history document: later correction sections supersede initial proposals.
+> Actual completion is tracked in VALIDATION, COMPATIBILITY and POSTGRES-VERSIONS;
+> planned features and workflow definitions are not test passes.
+
 - 작성일: 2026-12-03 (Asia/Seoul)
 - 기준: [1. 목표·테스트](01-goals-and-tests.md), 사용자 확정 별도 JVM 프로세스
 - 상태: 구현 전 설계 기준선. 실제 제공 API는 `API-CONTRACT.md`와 구현 검토 후 고정한다.

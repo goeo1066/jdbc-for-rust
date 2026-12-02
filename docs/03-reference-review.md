@@ -1,5 +1,9 @@
 # JDBC for Rust — 3. 공식 자료·참고 제품·정합성 검토
 
+> Planning/history document: later correction sections supersede initial proposals.
+> Actual completion is tracked in VALIDATION, COMPATIBILITY and POSTGRES-VERSIONS;
+> planned features and workflow definitions are not test passes.
+
 - 검토일: 2026-12-03 (Asia/Seoul)
 - 순서: 01 목표/테스트 작성 → 02 상세설계 작성 → 본 자료 대조 및 수정 → 메인 검토 → 개발 지시
 - 상태: 설계 검토. 기능 구현/플랫폼 실행 성공을 뜻하지 않음.
