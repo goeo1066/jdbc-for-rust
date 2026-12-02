@@ -54,9 +54,12 @@ def tls_fixture(state):
     tls.mkdir(mode=0o755 if os.name == 'nt' else 0o700)
     openssl = shutil.which('openssl')
     if not openssl: raise RuntimeError('OpenSSL is required for native TLS tests')
+    # Ignore runner-global x509_extensions; some hosts duplicate -addext values.
+    request_config = tls / 'request.conf'
+    request_config.write_text('[req]\ndistinguished_name=dn\n[dn]\n')
     for name in ('ca', 'other-ca'):
-        call([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-sha256', '-keyout', tls / f'{name}.key', '-out', tls / f'{name}.crt', '-subj', f'/CN=JDBC CI {name}', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], quiet=True)
-    call([openssl, 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', tls / 'server.key', '-out', tls / 'server.csr', '-subj', '/CN=localhost'], quiet=True)
+        call([openssl, 'req', '-config', request_config, '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-sha256', '-keyout', tls / f'{name}.key', '-out', tls / f'{name}.crt', '-subj', f'/CN=JDBC CI {name}', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], quiet=True)
+    call([openssl, 'req', '-config', request_config, '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', tls / 'server.key', '-out', tls / 'server.csr', '-subj', '/CN=localhost'], quiet=True)
     extension = tls / 'server.ext'
     extension.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n')
     call([openssl, 'x509', '-req', '-in', tls / 'server.csr', '-CA', tls / 'ca.crt', '-CAkey', tls / 'ca.key', '-CAcreateserial', '-out', tls / 'server.crt', '-days', '1', '-sha256', '-extfile', extension], quiet=True)
