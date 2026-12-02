@@ -97,6 +97,10 @@ def native_run(args):
         finally:
             password_file.unlink()
         tls = tls_fixture(state)
+        # Diagnose fixture/JDK/driver trust failures before connecting or handling secrets.
+        probe = state / 'TlsFixtureProbe.java'
+        probe.write_text('import java.util.*; public class TlsFixtureProbe { public static void main(String[] a) throws Exception { Properties p=new Properties(); p.setProperty("sslmode","verify-full"); p.setProperty("sslrootcert",a[0]); new org.postgresql.ssl.LibPQFactory(p); System.out.println("Generated CA and pgJDBC TrustManager verified"); }}', encoding='utf-8')
+        call([jdk / 'bin' / f'java{suffix}', '-cp', driver, probe, tls / 'ca.crt'], env=env)
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
             port = reservation.getsockname()[1]
