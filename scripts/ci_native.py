@@ -110,6 +110,8 @@ def native_run(args):
             report["archive_extract"] = "pass"
             report.update(driver_version=PGJDBC_VERSION, driver_sha256=PGJDBC_SHA256, postgres_version=call([pg / f'postgres{suffix}', '--version'], quiet=True).stdout.strip(), native_integration='pass', tls_mode='verify-full')
             (report_dir / f'{target}.json').write_text(json.dumps(report, indent=2)+'\n')
+            if args.extra_command:
+                subprocess.run(args.extra_command, cwd=Path.cwd(), env=env, check=True, timeout=1800)
             print(f'Native JDBC integration and relocated bundle passed: {target}')
             print(f'Artifact: {archive}')
         finally:
@@ -122,4 +124,5 @@ if __name__ == '__main__':
     parser.add_argument('--pg-bin')
     parser.add_argument('--java-home')
     parser.add_argument('--allow-unverified-jdk', action='store_true')
+    parser.add_argument('--extra-command', nargs=argparse.REMAINDER, help='Run a downstream project test command while the disposable DB is alive')
     native_run(parser.parse_args())
