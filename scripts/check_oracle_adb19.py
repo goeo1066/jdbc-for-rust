@@ -44,6 +44,31 @@ def main():
                 time.sleep(6)
             else:
                 raise RuntimeError("Oracle 19c did not accept an authenticated SQL*Plus connection")
+            # A dedicated disposable schema runs every JDBC operation; ADMIN only provisions it.
+            app_password = "App9a" + secrets.token_hex(12)
+            if env.get("GITHUB_ACTIONS") == "true":
+                print(f"::add-mask::{app_password}", flush=True)
+            setup = f"""whenever sqlerror exit failure
+connect admin/{env['ADMIN_PASSWORD']}@myatp_low
+create user jdbc_matrix identified by "{app_password}";
+grant create session, create table, create procedure to jdbc_matrix;
+alter user jdbc_matrix quota 10M on data;
+connect jdbc_matrix/{app_password}@myatp_low
+create or replace function JDBC_TEST_SLEEP(seconds number) return number authid definer as
+begin
+  sys.dbms_session.sleep(least(greatest(seconds, 0), 10));
+  return 1;
+end;
+/
+select JDBC_TEST_SLEEP(0) from dual;
+connect admin/{env['ADMIN_PASSWORD']}@myatp_low
+revoke create procedure from jdbc_matrix;
+exit
+"""
+            setup_result = sp.run(["docker", "exec", "-i", "-e", f"TNS_ADMIN={WALLET}", name, "sqlplus", "-s", "/nolog"], input=setup, text=True, capture_output=True, timeout=90)
+            if setup_result.returncode:
+                print(setup_result.stdout.replace(app_password, "[redacted]").replace(env["ADMIN_PASSWORD"], "[redacted]"))
+            setup_result.check_returncode()
             sp.run(["docker","cp",f"{name}:{WALLET}/adb_container.cert",tmp/"ca.crt"],check=True)
             tns = sp.check_output(["docker","exec",name,"cat",WALLET+"/tnsnames.ora"],text=True)
             alias=re.search(r"(?ims)^\s*myatp_low_tls\s*=\s*(.*?)(?=^\w+\s*=|\Z)",tns)
@@ -54,10 +79,16 @@ def main():
             print("Using the generated TLS service", service[1], "through the container listener on 1522",flush=True)
             sp.run(["openssl","x509","-in",tmp/"ca.crt","-noout","-subject","-issuer"],check=True)
             sp.run([java/"keytool","-importcert","-noprompt","-alias","test-adb","-file",tmp/"ca.crt","-keystore",tmp/"test.p12","-storetype","PKCS12","-storepass:env","JDBC_TEST_ORACLE_TRUST_PASSWORD"],env=env,check=True)
+            # The negative store is valid PKCS12 with an unrelated self-signed trust anchor.
+            sp.run([java/"keytool", "-genkeypair", "-alias", "unrelated", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=unrelated.invalid", "-validity", "1", "-keystore", tmp/"wrong.p12", "-storetype", "PKCS12", "-storepass:env", "JDBC_TEST_ORACLE_TRUST_PASSWORD"], env=env, check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            env["JDBC_TEST_ORACLE_WRONG_TRUSTSTORE"] = str(tmp/"wrong.p12")
             port=sp.check_output(["docker","port",name,"1522/tcp"],text=True).strip().rsplit(":",1)[1]
-            env.update(JDBC_TEST_ORACLE_JAR=str(jar),JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@tcps://localhost:{port}/{service[1]}",JDBC_TEST_ORACLE_USER="ADMIN",JDBC_TEST_ORACLE_PASSWORD=env["ADMIN_PASSWORD"],JDBC_TEST_ORACLE_TRUSTSTORE=str(tmp/"test.p12"),JDBC_TEST_JAVA=str(java/"java"),JDBC_TEST_WORKER=str(ROOT/"target/worker/jdbc-worker.jar"))
+            env.update(JDBC_TEST_ORACLE_JAR=str(jar),JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@tcps://localhost:{port}/{service[1]}",JDBC_TEST_ORACLE_USER="JDBC_MATRIX",JDBC_TEST_ORACLE_PASSWORD=app_password,JDBC_TEST_ORACLE_TRUSTSTORE=str(tmp/"test.p12"),JDBC_TEST_JAVA=str(java/"java"),JDBC_TEST_WORKER=str(ROOT/"target/worker/jdbc-worker.jar"))
             if dn:env["JDBC_TEST_ORACLE_SERVER_DN"]=dn[1]
-            sp.run(["cargo","test","--locked","--test","oracle","--","--ignored","--test-threads=1"],env=env,cwd=ROOT,check=True,timeout=600)
+            # In-band did not fix this endpoint. Keep the driver's default and record
+            # the observed sleep behavior rather than claiming cancellation succeeded.
+            env["JDBC_TEST_ORACLE_SLEEP_COOPERATIVE"] = "false"
+            sp.run(["cargo","test","--locked","--test","oracle","--","--ignored","--test-threads=1","--nocapture"],env=env,cwd=ROOT,check=True,timeout=600)
             # Exercise the same PEM-only profile supported by the desktop app.
             shutil.copyfile(tmp/"ca.crt",tmp/"trust.pem")
             env.pop("JDBC_TEST_ORACLE_TRUSTSTORE")

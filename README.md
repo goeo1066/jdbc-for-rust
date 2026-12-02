@@ -40,7 +40,10 @@ The macOS ARM64 and Windows x64 baseline passed
 On Windows, extract the alpha runtime to an ASCII folder such as
 `C:\Apps\JDBC Runtime`; spaces are supported. Unicode database and driver paths
 remain supported by the tested cases. A separate Unicode runtime launcher
-experiment does not change the alpha support policy.
+experiment does not change the alpha support policy. Research source
+`172e7163b37c177108ad3a32b095f891fa6fd13a` passed a Korean-path worker probe,
+but emoji and complete SDK/package acceptance remain unresolved; see the
+[separate native research result](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46947161223).
 
 Release ZIP manifests record package version and source commit. Publication
 requires both native packages to match the tag and its source; the accompanying

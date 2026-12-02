@@ -115,3 +115,27 @@ macOS host. The scalar suite subsequently passed on macOS ARM64 and Windows x64
 in run46933478799, at that run's source revision.
 This still does not claim native Cypher, graph visualization, Neo4j TLS or
 cooperative cancellation support.
+
+## Additional Oracle operational gates (pending actual run)
+
+The extended suite adds prepared Unicode VARCHAR2/RAW/BLOB values, bounded pages
+and fetch, text/binary cap failures with reuse, explicit cancellation versus
+query timeout, and forced-close Broken/Unknown outcomes. Fixture setup creates
+a schema-owned JDBC_TEST_SLEEP(number) function that sleeps at most10seconds;
+this is not a product PL/SQL execution feature. The ADB fixture provisions a
+dedicated JDBC_MATRIX user and revokes CREATE PROCEDURE after installing the
+function. Application tests no longer execute as ADMIN.
+
+The19c-only negative suite uses a valid but unrelated PKCS12 truststore, an
+incorrect full certificate DN, and trusted CN=localhost accessed by127.0.0.1
+with full-DN override removed. Each failed connect must preserve SQLState and
+vendor code without revealing password values. A positive connection follows.
+The26ai fixture skips that named TCPS test because it exposes only plain TCP;
+this skip must never be presented as26ai TLS verification.
+
+Use the repository fixture scripts to install the sleep function safely. For an
+external disposable endpoint, install an equivalent bounded function in the
+test schema explicitly; absent fixture setup is a failure, not a passing skip.
+The negative test additionally requires JDBC_TEST_ORACLE_WRONG_TRUSTSTORE and
+the correct trust/password variables. Use `--skip oracle_tcps_negative` only
+for non-TCPS endpoint suites and state that TLS was not exercised.

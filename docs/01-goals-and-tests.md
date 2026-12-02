@@ -186,3 +186,16 @@ Windows Java17 자체가 한글 runtime 설치 경로의 java.dll을 찾지 못�
 각각 별도 실제 시험을 유지한다. 제품은 DB 연결 전에 설치 폴더만 옮기라는
 안내를 표시한다. macOS 전체 Unicode 설치 시험은 계속 필수다.
 이 예외는 alpha 한정 기획 수정이며 wide-aware launcher 설계가 후속 목표다.
+## Oracle operational acceptance extension
+
+For each actual19c/26ai fixture, verify bounded pages plus fetch, Unicode VARCHAR2,
+RAW/BLOB prepared binding, cell-limit failure and connection reuse. Exercise a
+test-schema sleep function through SELECT to distinguish explicit cancellation,
+query timeout and forced-close uncertainty. On19c TCPS reject an unrelated trust
+anchor and incorrect certificate identity, preserve SQLState/vendor evidence and
+mask credential values. Existing exact-decimal, NULL, timestamp, observer/DML/DDL
+and PEM-positive tests remain required. No capability is upgraded before evidence.
+
+Oracle acceptance now distinguishes cooperative interruption from forced supervisor recovery. Verify a query deadline plus2second cancellation grace, no extension of request_timeout, zero/default limits, bounded arithmetic and boundary races. Forced recovery must be Broken/Unknown, retain uncommitted-write uncertainty, never replay writes, and allow a fresh session plus independent observer verification.
+
+A2second grace does not promise cooperative completion on26ai: the actual manual-transaction sleep reached the supervisor first. Acceptance therefore validates either confirmed cooperative Timeout/ManualFailed with explicit rollback and same-session reuse, or forced Timeout/Broken/Unknown with a fresh session and observer. Neither is selected solely by server version.

@@ -288,3 +288,26 @@ child cwd를 바꿔야 하는 경우 plain relative SQLite 파일명은 원래 c
 명령 인자에 비밀번호를 넣지 않으며, stderr 보호와 CREATE_NO_WINDOW를 유지한다.
 8.3 short-name이나 unsafe FFI에 의존하지 않는다. UI가 설치 위치를 사전
 안내하는 것과 SDK가 부적합 위치를 거부하는 것은 각각 별도 책임이다.
+## Oracle operational gate mechanics
+
+Use isolated Docker fixtures only. Fixture setup installs JDBC_TEST_SLEEP(seconds)
+in the temporary test schema via SQLPlus; product execution remains one SELECT,
+with no general PL/SQL bypass. Grant only CREATE SESSION/TABLE and quota for the
+application role; create the sleep function from fixture administration and grant
+its owner only the package access needed to compile. ADB tests move from ADMIN
+to the same restricted application schema. Bounded cancellation tests cap waits
+and accept no silent retries or automatic replay. Driver SQL failure must retain
+its SQLState/vendor code; supervisor termination must be Broken/Unknown instead
+of claiming a confirmed rollback. TLS failures are isolated failed connects.
+
+Observed26ai ojdbc17 uses SQLTimeoutException/72000/1013 even for explicit cancel.
+Oracle therefore joins the generation-checked independent deadline path: its
+native timer is disabled and first intent distinguishes Timeout from Cancelled,
+while SQLState/vendor codes survive. Bytes bound explicitly as BLOB use setBlob
+with their exact length on Oracle; RAW remains the ordinary VARBINARY binding.
+A supplied nonzero BLOB length must equal the actual bytes. These changes follow
+actual failures in run46938925894 and require both Oracle version reruns.
+
+For Oracle execute and each fetch request, the supervisor budget is min(runtime.request_timeout, query_timeout+2seconds), using saturating addition. query_timeout=0 disables the query-specific deadline but never disables request_timeout. Omitted options use the existing30second query default; no public API default changes. Metadata initial requests retain their existing stricter budget. Other dialects retain their existing request semantics. A response received before the receiver deadline can win; after watchdog expiry the worker is reaped and state remains Broken/Unknown even if a late reply races with teardown. No execution is automatically replayed. User cancel remains cooperative and force_close remains a separate explicit operation.
+
+Test-only cleanup may retry DROP of its own random fixture table for ORA-00054 only, at most20attempts separated by500ms. This handles server DML-lock release after a killed client; it is not a retry of application writes or a Docker/test-suite retry. All other errors fail immediately and the container is removed in finally.
