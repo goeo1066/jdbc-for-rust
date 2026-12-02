@@ -154,3 +154,7 @@ R36/T36: 공식 Neo4j JDBC full-bundle와 Neo4j 5.x/Java17 실제 로컬 서버�
 R37/T37: native Cypher는 SQL parser 우회를 일반 제공하지 않는다. 안전한 단일 read subset을 구조적으로 검증할 수 있는 경우에만 명시적 별도 API로 제안한다. 그래프 node/relationship/path 시각화와 임의 procedure 실행은 후속 기능이며 scalar projection을 우선한다.
 
 R38/T38: Oracle19c/26ai는 사용자가 제공한 실제 endpoint와 Thin JDBC로 실행하는 opt-in 통합 테스트를 작성한다. 환경 부재는 Pending을 유지하고 driver 로딩/문법 테스트를 서버 검증으로 대체하지 않는다.
+
+## 11. 문서형 scalar 읽기 검증 R39/T39
+
+PostgreSQL JSON/JSONB/UUID 및 SQLite JSON TEXT는 text Value로 전달하되 JDBC code/type_name을 원래 column metadata에 보존한다. JSON 내부 큰 정수/소수는 Rust f64나 Java double로 파싱하지 않는다. JSONB의 서버 정규화 결과와 JSON 원문 보존 차이를 명시한다. SQL NULL과 JSON null을 구별하고 Unicode/공백/중복 key/숫자 정밀도, cell/page cap, 오류 후 재사용을 실제 DB로 검증한다. 허용되지 않은 vendor OTHER에 일반 toString fallback을 추가하지 않는다.

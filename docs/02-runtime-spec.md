@@ -232,3 +232,7 @@ Oracle 검증은 JDBC_TEST_ORACLE_* 환경을 사용하는 ignored test로 분�
 ## 18. 두 플랫폼 IPC 장애 주입 검증
 
 테스트 전용 std Rust executable을 해당 host rustc로 빌드하고 실제 child process로 실행한다. Unix script/shebang 의존 및 cfg(unix) gate를 제거한다. production protocol/API에 테스트 플래그를 추가하지 않는다. Windows process handle signaled 상태 또는 PID 부재를 확인하여 kill 요청 성공만으로 회수 완료라 주장하지 않는다. force-close는 execute 수신 marker 이후 실행하여 실제 inflight 요청 종료를 증명한다. 모든 native 결과는 R02/R16/R21 증거 표에 기록한다.
+
+## 19. 문서형 scalar 표현
+
+PG OTHER 중 json/jsonb/uuid만 명시적 allowlist로 bounded character stream을 읽는다. metadata jdbc_type=OTHER와 type_name을 그대로 노출하고 값은 Text이다. JSON 문자열을 decode/re-encode하지 않으므로 client 변환으로 숫자 정밀도가 변하지 않는다. JSONB는 DB가 반환한 canonical representation이며 입력 lexical 원문과 같다고 보장하지 않는다. SQLite JSON은 TEXT storage와 동일 bounded stream 경로를 사용하며 JSONB blob과 혼동하지 않는다. SQL NULL은 Null, JSON literal null은 Text("null")이다. 셀 초과는 ValueTooLarge, pagebytes 초과는 다음 page로 분할하거나 단일 row조차 넘으면 오류로 처리한다.
