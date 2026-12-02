@@ -68,7 +68,42 @@ fn canonical_java_worker_and_long_unicode_driver_paths() {
             QueryResult::Rows { page, .. } => assert_eq!(page.rows, vec![vec![Value::Int32(1)]]),
             _ => panic!("Expected query rows"),
         }
-        session.close(ClosePolicy::RollbackPending)
+        session.close(ClosePolicy::RollbackPending)?;
+        #[cfg(windows)]
+        {
+            let filename = format!("jdbc-relative-{}.sqlite", std::process::id());
+            let expected = env::current_dir().unwrap().join(&filename);
+            assert!(!expected.exists());
+            let mut sqlite = Session::connect(
+                RuntimeConfig {
+                    java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+                    worker_jar: worker.clone(),
+                    ..RuntimeConfig::default()
+                },
+                DriverConfig {
+                    jars: vec![env::var("JDBC_TEST_SQLITE_JAR").unwrap().into()],
+                    class_name: "org.sqlite.JDBC".into(),
+                },
+                ConnectOptions {
+                    url: format!("jdbc:sqlite:{filename}"),
+                    properties: BTreeMap::new(),
+                    connect_timeout: Duration::from_secs(15),
+                },
+            )?;
+            sqlite.execute(
+                "CREATE TABLE relative_path_check(id INTEGER)",
+                &[],
+                ExecuteOptions::default(),
+            )?;
+            sqlite.close(ClosePolicy::RollbackPending)?;
+            assert!(
+                expected.exists(),
+                "relative SQLite file must use the original cwd"
+            );
+            assert!(!root.join(&filename).exists());
+            fs::remove_file(expected).unwrap();
+        }
+        Ok(())
     })();
     fs::remove_dir_all(root).unwrap();
     outcome.unwrap();

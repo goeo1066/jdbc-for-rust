@@ -399,31 +399,36 @@ impl Session {
         #[cfg(windows)]
         let options = {
             let mut options = options;
-            if worker_cwd_needed {
-                if let Some(location) = options.url.strip_prefix("jdbc:sqlite:") {
-                    if location.starts_with("file:")
-                        && !location.starts_with("file:/")
-                        && !location.starts_with("file::memory:")
-                    {
-                        return Err(Error::new(
-                            ErrorKind::InvalidArgument,
-                            "When the Windows worker folder contains Unicode, SQLite file: URLs must use an absolute file:/ URI or file::memory:; plain relative filenames are resolved against the original working directory",
-                        ));
-                    }
-                    if !location.is_empty()
-                        && location != ":memory:"
-                        && !location.starts_with("file:")
-                        && !std::path::Path::new(location).is_absolute()
-                    {
-                        let absolute = std::env::current_dir().map_err(|_| Error::new(ErrorKind::InvalidArgument, "Cannot resolve SQLite path against the original working directory"))?.join(location);
-                        let absolute = absolute.to_str().ok_or_else(|| {
+            if worker_cwd_needed && let Some(location) = options.url.strip_prefix("jdbc:sqlite:") {
+                if location.starts_with("file:")
+                    && !location.starts_with("file:/")
+                    && !location.starts_with("file::memory:")
+                {
+                    return Err(Error::new(
+                        ErrorKind::InvalidArgument,
+                        "When the Windows worker folder contains Unicode, SQLite file: URLs must use an absolute file:/ URI or file::memory:; plain relative filenames are resolved against the original working directory",
+                    ));
+                }
+                if !location.is_empty()
+                    && location != ":memory:"
+                    && !location.starts_with("file:")
+                    && !std::path::Path::new(location).is_absolute()
+                {
+                    let absolute = std::env::current_dir()
+                        .map_err(|_| {
                             Error::new(
                                 ErrorKind::InvalidArgument,
-                                "SQLite path must contain valid Unicode",
+                                "Cannot resolve SQLite path against the original working directory",
                             )
-                        })?;
-                        options.url = format!("jdbc:sqlite:{}", java_windows_path(absolute)?);
-                    }
+                        })?
+                        .join(location);
+                    let absolute = absolute.to_str().ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::InvalidArgument,
+                            "SQLite path must contain valid Unicode",
+                        )
+                    })?;
+                    options.url = format!("jdbc:sqlite:{}", java_windows_path(absolute)?);
                 }
             }
             options
