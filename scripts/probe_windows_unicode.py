@@ -5,12 +5,12 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import struct
 import subprocess
 import threading
 import time
-import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / 'target' / 'unicode-probe'
@@ -38,16 +38,12 @@ def patch_manifest(executable, mt):
     modified = STATE / 'utf8.manifest'
     before = sha(executable)
     call([mt, '-nologo', f'-inputresource:{executable};#1', f'-out:{original}'], capture_output=True)
-    tree = ET.parse(original)
-    ns = 'urn:schemas-microsoft-com:asm.v3'
-    app = tree.getroot().find(f'{{{ns}}}application')
-    if app is None:
-        app = ET.SubElement(tree.getroot(), f'{{{ns}}}application')
-    settings = app.find(f'{{{ns}}}windowsSettings')
-    if settings is None:
-        settings = ET.SubElement(app, f'{{{ns}}}windowsSettings')
-    ET.SubElement(settings, '{http://schemas.microsoft.com/SMI/2019/WindowsSettings}activeCodePage').text = 'UTF-8'
-    tree.write(modified, encoding='utf-8', xml_declaration=True)
+    content = original.read_text(encoding='utf-8-sig')
+    element = '<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>'
+    content, count = re.subn(r'(</(?:[A-Za-z0-9_]+:)?windowsSettings>)', element + r'\1', content, count=1)
+    if count != 1:
+        raise RuntimeError('Original Java manifest has no windowsSettings node')
+    modified.write_text(content, encoding='utf-8')
     call([mt, '-nologo', '-manifest', modified, f'-outputresource:{executable};#1'], capture_output=True)
     return {'before_sha256': before, 'after_sha256': sha(executable), 'manifest_sha256': sha(modified), 'vendor_signature': 'modified executable; no vendor signature claim'}
 
@@ -77,7 +73,7 @@ class Wire:
     def receive(self, timeout=15):
         value = self.responses.get(timeout=timeout)
         if isinstance(value, Exception):
-            raise RuntimeError(type(value).__name__)
+            raise RuntimeError(str(value))
         return value
 
     def request(self, op, body):
@@ -114,6 +110,7 @@ def exercise(command):
         timed = worker.request('execute', {'sql': 'SELECT pg_sleep(5)', 'parameters': [], **options})
         assert timed.get('ok') is False and timed['error']['kind'] == 'timeout' and timed['error']['sql_state'] == '57014' and time.monotonic() - started < 3, 'deadline not enforced'
         assert worker.request('close', {'policy': 'rollback_pending'}).get('ok') is True
+        worker.process.stdin.close()
         worker.process.wait(timeout=10)
         assert worker.process.returncode == 0
         return {'select_one': 'pass', 'custom_frame_65536': 'pass', 'query_deadline': 'pass', 'graceful_exit': 'pass'}
@@ -141,14 +138,26 @@ def main():
     mt = sorted(Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')).glob('Windows Kits/10/bin/*/x64/mt.exe'))[-1]
     report = {'research_only': True, 'system_configuration_changed': False, 'baseline_bundle_bytes': sum(p.stat().st_size for p in original.rglob('*') if p.is_file())}
     report['manifest_patch'] = patch_manifest(original / 'runtime/bin/java.exe', mt)
+    acp_source = STATE/'acp.rs'
+    acp_source.write_text('#[link(name="kernel32")] unsafe extern "system" { fn GetACP() -> u32; } fn main() { println!("{}", unsafe { GetACP() }); }')
+    acp = STATE/'acp.exe'
+    call(['rustc', '--edition=2024', acp_source, '-o', acp], capture_output=True)
+    report['original_process_acp'] = subprocess.check_output([acp], text=True).strip()
+    call([mt, '-nologo', '-manifest', STATE/'utf8.manifest', f'-outputresource:{acp};#1'], capture_output=True)
+    report['manifest_process_acp'] = subprocess.check_output([acp], text=True).strip()
+
     unicode_copy = STATE / '한글 사용자 폴더 😀' / 'JDBC app with spaces'
     shutil.copytree(original, unicode_copy)
     for name, path in [('manifest_ascii', original), ('manifest_unicode', unicode_copy)]:
+        diagnostic = subprocess.run([str(path/'runtime/bin/java.exe'), '-XshowSettings:properties', '-version'], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+        report[name+'_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr[-4000:]}
         report[name] = measured(name, [path/'runtime/bin/java.exe', '-Xmx64m', '-jar', path/'worker/jdbc-worker.jar', str(MAX_FRAME)])
     image_dir = STATE / 'jpackage-output'
     call([jdk/'bin/jpackage.exe', '--type', 'app-image', '--name', 'JdbcWorker', '--input', ROOT/'target/worker', '--main-jar', 'jdbc-worker.jar', '--main-class', 'JdbcWorker', '--runtime-image', bundle/'runtime', '--java-options', '-Xmx64m', '--win-console', '--dest', image_dir], capture_output=True)
     image = STATE / '한글 jpackage 😀'
     shutil.copytree(image_dir/'JdbcWorker', image)
+    diagnostic = subprocess.run([str(image/'JdbcWorker.exe'), str(MAX_FRAME)], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+    report['jpackage_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr[-2000:]}
     report['jpackage_unicode'] = measured('jpackage_unicode', [image/'JdbcWorker.exe', str(MAX_FRAME)])
     report['jpackage_bytes'] = sum(p.stat().st_size for p in image.rglob('*') if p.is_file())
     output = ROOT/'target/platform-evidence/windows-unicode-research.json'
