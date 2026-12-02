@@ -14,8 +14,8 @@ use std::{
 };
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
-// Java NIO rejects Rust's Windows verbatim prefix. Keep native executable paths
-// untouched for CreateProcess; normalize only paths interpreted by Java.
+// Java NIO and the launcher do not share Rust's Windows verbatim spelling.
+// Keep paths as native Command arguments, never concatenate a shell command.
 fn java_file_path(path: &std::path::Path) -> Result<String> {
     let canonical = path.canonicalize().map_err(|_| {
         Error::new(
@@ -354,7 +354,29 @@ impl Session {
             .map(|path| java_file_path(path))
             .collect::<Result<_>>()?;
         let worker_jar = java_file_path(&runtime.worker_jar)?;
-        let mut command = Command::new(&runtime.java_path);
+        #[cfg(windows)]
+        let java_executable = {
+            use std::os::windows::ffi::OsStrExt;
+            // The OS accepts verbatim executable paths, but the Java launcher
+            // also interprets its executable spelling when locating the runtime.
+            let path = if runtime.java_path.is_absolute() {
+                std::path::PathBuf::from(java_file_path(&runtime.java_path)?)
+            } else {
+                runtime.java_path.clone()
+            };
+            if worker_jar.encode_utf16().count() >= 260
+                || path.as_os_str().encode_wide().count() >= 260
+            {
+                return Err(Error::new(
+                    ErrorKind::InvalidArgument,
+                    "Windows Java executable and worker JAR paths must be shorter than 260 UTF-16 units; install the runtime in a shorter location",
+                ));
+            }
+            path
+        };
+        #[cfg(not(windows))]
+        let java_executable = runtime.java_path.clone();
+        let mut command = Command::new(&java_executable);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

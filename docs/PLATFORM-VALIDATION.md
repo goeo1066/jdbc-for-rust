@@ -39,7 +39,8 @@ CI triggers are push, pull request, and manual invocation. No daily checks or au
 
 Native Windows execution exposed that Rust canonical paths use a `\\?\` prefix,
 which Java NIO's `Path.of` rejects. Runtime paths now have two separate boundaries:
-`java_path` stays a native `PathBuf` for `CreateProcess`, while the worker JAR
+`java_path` remains a native `PathBuf` passed directly to `CreateProcess`, with
+absolute verbatim spelling normalized for the Java launcher. The worker JAR
 argument and driver JAR protocol fields use resolved Unicode Java paths. Drive
 prefixes become `C:\...`; verbatim UNC prefixes become `\\server\share\...`.
 Other device namespaces and trailing-dot/space components are explicitly rejected
@@ -47,8 +48,10 @@ rather than silently selecting a different file. Invalid Unicode is not replaced
 lossily. Ordinary filesystem and access restrictions still apply.
 
 `tests/platform_paths.rs` performs a real TLS query with a canonical Java
-executable and worker/driver JARs under Unicode, space-containing paths longer
-than260characters. It runs explicitly in native CI. The packaged-bundle check also
+executable and Unicode/space-containing worker and driver JAR paths. The driver
+path exceeds260characters; Java NIO handles that path independently of launcher
+arguments. Windows executable and worker JAR paths are explicitly limited to
+fewer than260UTF-16 units, with a useful pre-launch error for longer installs. It runs explicitly in native CI. The packaged-bundle check also
 relocates the entire Java runtime under a Unicode/space path. UNC prefix mapping
 has unit coverage; an actual network SMB share is not certified by that test.
 Java17 remains responsible for converting long ordinary paths to its own native

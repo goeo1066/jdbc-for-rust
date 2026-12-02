@@ -24,13 +24,13 @@ fn canonical_java_worker_and_long_unicode_driver_paths() {
     }
     fs::create_dir_all(&directory).unwrap();
     let source_worker = PathBuf::from(env::var("JDBC_TEST_WORKER").unwrap());
-    let worker = directory.join("worker 한글.jar");
+    let worker = root.join("worker 한글.jar");
     fs::copy(&source_worker, &worker).unwrap();
-    fs::create_dir(directory.join("lib")).unwrap();
+    fs::create_dir(root.join("lib")).unwrap();
     for entry in fs::read_dir(source_worker.parent().unwrap().join("lib")).unwrap() {
         let entry = entry.unwrap();
         if entry.file_type().unwrap().is_file() {
-            fs::copy(entry.path(), directory.join("lib").join(entry.file_name())).unwrap();
+            fs::copy(entry.path(), root.join("lib").join(entry.file_name())).unwrap();
         }
     }
     let driver = directory.join("driver 한글.jar");
@@ -72,4 +72,46 @@ fn canonical_java_worker_and_long_unicode_driver_paths() {
     })();
     fs::remove_dir_all(root).unwrap();
     outcome.unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn long_worker_path_has_an_explicit_prelaunch_error() {
+    let root = env::temp_dir().join(format!(
+        "jdbc-launch-boundary-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let directory = root
+        .join("long-worker-path-segment".repeat(8))
+        .join("another-long-worker-path-segment".repeat(3));
+    fs::create_dir_all(&directory).unwrap();
+    let worker = directory.join("worker.jar");
+    fs::write(&worker, b"not launched").unwrap();
+    let outcome = Session::connect(
+        RuntimeConfig {
+            java_path: "this-executable-must-not-be-launched".into(),
+            worker_jar: worker.clone(),
+            ..RuntimeConfig::default()
+        },
+        DriverConfig {
+            jars: vec![worker],
+            class_name: "Fixture".into(),
+        },
+        ConnectOptions {
+            url: "jdbc:postgresql://unused/test".into(),
+            properties: BTreeMap::new(),
+            connect_timeout: Duration::from_secs(1),
+        },
+    );
+    fs::remove_dir_all(root).unwrap();
+    let error = match outcome {
+        Ok(_) => panic!("long launcher path was accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    assert!(error.message.contains("shorter than 260"));
 }
