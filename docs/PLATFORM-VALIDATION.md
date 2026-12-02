@@ -1,0 +1,36 @@
+# Platform validation evidence
+
+Evidence is recorded by test layer and architecture. A workflow definition is not a passing run. `NOT RUN` never counts as support.
+
+## Current recorded observations — 2026-12-03
+
+| Test | macOS ARM64 | Windows x64 | Evidence |
+|---|---|---|---|
+| Verified Temurin17 archive download | PASS | Metadata/checksum inspected only | API + release checksum comparison |
+| Native Java17 runtime image with selected modules | PASS | NOT RUN | Local jlink exit0; bundled java17.0.21.1+2 |
+| Packaging boundary unit tests | PASS (7 tests) | NOT RUN | `python -m unittest discover -s tests -p 'platform_*.py' -v` |
+| PostgreSQL psql TLS verify-full | PASS (local test cluster) | NOT RUN | Correct CA succeeds; wrong CA/hostname rejected |
+| Rust→Java→pgJDBC connection | PASS, debug smoke + pgJDBC42.7.13 + TLS verify-full | NOT RUN | Local packaged Rust smoke, PostgreSQL19 |
+| Relocated packaged Rust smoke | PASS with debug smoke executable | NOT RUN | Unicode/space path, empty cwd, system Java disabled; release build still pending |
+| Native CI workflow | Authored, not run | Authored, not run | `.github/workflows/native.yml` |
+| Clean machine with no Java installed | NOT RUN | NOT RUN | Separate installation gate |
+| Platform signing | NOT RUN | NOT RUN | unsigned developer artifacts only |
+
+The library/runtime agent maintains functional test results separately. Update this table with concrete workflow run URLs or command evidence after integration; do not retain outdated `NOT RUN` if tests have actually passed.
+
+## Automatic evidence output
+
+Successful native CI emits `target/platform-evidence/<platform>.json` with native integration, runtime/driver/PG versions, manifest verification, archive extraction, Unicode relocation, empty cwd, and system-Java exclusion outcomes. Reports explicitly preserve `clean_machine_test: not_run` and signing status.
+
+The packaging helper tests check archive traversal, ZIP symlinks, corrupted downloads, mutation detection before execution, missing DB environment failure, and JVM option sanitization. They do not mock the DB and claim SQL support.
+
+## Required next gates
+
+1. Merge the runtime implementation, then execute both native CI jobs.
+2. Inspect Windows process cleanup, Unicode paths, and exact error output.
+3. Run JDBC TLS success/failure through the Rust API, not only psql.
+4. Verify cancellation, timeout, transaction recovery, bounded result memory, and resource lifetimes through the runtime integration suite.
+5. Download and launch the exact produced client artifact on each clean target desktop.
+6. Sign/notarize only when suitable credentials are explicitly configured; do not bypass OS trust controls.
+
+CI triggers are push, pull request, and manual invocation. No daily checks or automatic modification schedules are configured.
