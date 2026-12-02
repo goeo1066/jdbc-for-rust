@@ -178,3 +178,5 @@ mask credential values. Existing exact-decimal, NULL, timestamp, observer/DML/DD
 and PEM-positive tests remain required. No capability is upgraded before evidence.
 
 Oracle acceptance now distinguishes cooperative interruption from forced supervisor recovery. Verify a query deadline plus2second cancellation grace, no extension of request_timeout, zero/default limits, bounded arithmetic and boundary races. Forced recovery must be Broken/Unknown, retain uncommitted-write uncertainty, never replay writes, and allow a fresh session plus independent observer verification.
+
+A2second grace does not promise cooperative completion on26ai: the actual manual-transaction sleep reached the supervisor first. Acceptance therefore validates either confirmed cooperative Timeout/ManualFailed with explicit rollback and same-session reuse, or forced Timeout/Broken/Unknown with a fresh session and observer. Neither is selected solely by server version.

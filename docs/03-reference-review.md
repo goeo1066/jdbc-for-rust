@@ -174,11 +174,18 @@ condition separately; a trusted connection alone proves neither negative case.
 This extension retains phase1 goals and phase2 resource/security boundaries.
 
 Actual19c TCPS runs46938925823 and46940124119 completed the sleep despite
-cancellation, while26ai TCP cancellation succeeded. The next19c fixture checks
-the documented `oracle.net.disableOob=true` option explicitly; this is an
-endpoint-profile experiment, not a global product default or a promise of success.
+cancellation, while26ai TCP cancellation succeeded. An explicit19c fixture comparison used
+the documented `oracle.net.disableOob=true` option; it did not interrupt the sleep.
+This was an endpoint-profile experiment, not a global product default.
 [OracleConnection network properties](https://docs.oracle.com/en/database/oracle/oracle-database/26/jajdb/oracle/jdbc/OracleConnection.html).
 Cancellation, timeout and forced-close checks are independent tests so a failure
 in one cannot hide evidence for the other two.
 
 The19c sleep fixture remained non-interruptible with both default and in-band cancellation, although26ai interrupted it. Treating every successful cancel request as confirmed cancellation would contradict the measured behavior. Keep requested-versus-completed distinction, test an independent bounded CPU SELECT, and bound query deadlines with the supervisor rather than silently treating a late driver success as timely completion. Recheck the phase1 outcome/observer requirements and phase2 zero/default/grace/race rules in both vendor suites.
+
+Actual26ai run46946400236 confirmed that the new3second supervisor wins over delayed cancellation of a sleep inside a pending manual transaction. The bridge correctly returned Timeout/Broken/Unknown; the test incorrectly expected Ready by version. Revise that acceptance assumption (phase1), retain the deadline contract (phase2), and independently observe committed visibility. ORA-00054 during immediate fixture DROP additionally proves worker exit is not synonymous with immediate server lock release.
+
+The CPU control in actual19c run46946400313 and26ai run46946400236 returned
+Cancelled/72000/vendor1013 with Ready and successful reuse. The19c sleep limitation
+therefore cannot be generalized to all19c TCPS statements or attributed solely to
+TLS transport. It remains necessary to bound uncooperative statement paths.

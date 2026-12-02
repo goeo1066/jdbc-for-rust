@@ -428,7 +428,7 @@ fn oracle_timeout_and_reuse() {
             error.vendor_code,
             s.state().connection
         );
-        if env::var("JDBC_TEST_ORACLE_SLEEP_COOPERATIVE").as_deref() == Ok("false") {
+        if s.state().connection == ConnectionState::Broken {
             assert_eq!(s.state().connection, ConnectionState::Broken);
             assert_eq!(s.state().transaction, TransactionState::Unknown);
             assert!(!error.outcome_known);
@@ -457,7 +457,21 @@ fn oracle_timeout_and_reuse() {
         );
     }));
     let _ = s.close(ClosePolicy::RollbackPending);
-    update(&mut observer, &format!("DROP TABLE {table} PURGE"));
+    // Disconnect does not prove that Oracle has already released the pending DML
+    // lock. Only this randomly named fixture cleanup retries ORA-00054, at most10s.
+    for attempt in 0..20 {
+        match observer.execute(
+            &format!("DROP TABLE {table} PURGE"),
+            &[],
+            ExecuteOptions::default(),
+        ) {
+            Ok(_) => break,
+            Err(error) if error.vendor_code == Some(54) && attempt < 19 => {
+                std::thread::sleep(Duration::from_millis(500))
+            }
+            Err(error) => panic!("fixture table cleanup failed: {:?}", error),
+        }
+    }
     observer.close(ClosePolicy::RollbackPending).unwrap();
     if let Err(error) = result {
         std::panic::resume_unwind(error);
