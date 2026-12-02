@@ -100,19 +100,19 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R10 result columns | ordinal/type/nullability fields | Local pass for fixtures; broad driver types pending |
 | R11 metadata | JDBC metadata cursors | PG column + SQLite table/column/PK pass; full schema/catalog matrix pending |
 | R12 cancellation | V03/V04, generation-locked control | Local pass; wider driver/version matrix pending |
-| R13 deadlines | JDBC PG timer, SQLite control timer, Rust watchdog | Local pass |
+| R13 deadlines | PG/SQLite cause-tracking worker timers, Rust watchdog | Local pass |
 | R14 isolation | one process/session, foreign-ID and observer tests | Local pass |
 | R15 transactions | observer tests + conservative state | Local pass; generic driver semantics unknown |
 | R16 cleanup | failure fixtures, repeat sessions, file removal | Local pass; long-duration leak evidence pending |
 | R17 diagnostics | real SQLState + subclass fixtures | Local pass |
 | R18 TLS | V06 real driver | Trusted/wrongCA/hostname pass; expired certificate rejected by real pgJDBC (V11) |
-| R19 capabilities | three-state public capability | Implemented; non-tested combinations remain Unknown |
+| R19 capabilities | three-state public capability | Conditional adapter capabilities; unknown adapters remain Unknown, exact versions in compatibility evidence |
 | R20 reconnect/outcome | force_close Broken, new generation, no replay | Implemented/local pass |
 | R21 IPC | strict framed JSON + fault fixtures | Local pass |
 | R22 secrets | stdin-only, stripped env, redacted Debug/errors | Canary auth test pass; full OS argv/log audit pending root review |
 | R23 packaging/license | Gson pinned artifact+full license | Worker pass; bundled JRE/native packaging platform-owned |
 | R24 Gitflow/public | dedicated feature worktree commits | Root-managed integration/publication review |
-| R25 Oracle | Oracle dialect + common bridge | Oracle19c/26ai actual execution pending |
+| R25 Oracle | Oracle dialect + common bridge | Original Oracle19c/26ai endpoint suites passed in parent CI; new DDL-state suite pending |
 | R26 research preservation | V08/V09 | Original source unchanged, independent copied crate |
 | R27 option bounds | overflow/count/size/depth tests | Local pass |
 | R28 close policy | reject pending or rollback | Local pass |
@@ -120,12 +120,12 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R30 single SQL | dialect parser + JDBC token adaptation | Tested dialect examples pass; vendor syntax gaps explicit |
 | R31 adapter separation | URL dialect + additive helper | Implemented/local tests |
 | R32 SQLite | V04 | macOS local pass; Windows native pending |
-| R33 Oracle versions | compatibility matrix | Unverified; no support claim |
+| R33 Oracle versions | compatibility matrix | Original named Oracle endpoint suites passed; additional types/features remain unverified |
 | R34 PG10..latest | version-specific matrix | PG19 local pass; other majors pending |
 | R35 NoSQL/Graph JDBC | Generic connection path + V12 | Neo4j scalar SQL translation pass; other drivers experimental |
-| R36 Neo4j evidence | V12 | Named local combination pass; Windows/TLS/cancel/deadline pending |
+| R36 Neo4j evidence | V12 | Named macOS/Windows scalar suite passed; TLS/cancel/deadline pending |
 | R37 native Cypher | Guard unchanged | Deferred separate grammar/API approval; no unsafe SQL bypass |
-| R38 Oracle endpoints | V13 + opt-in test | Compiled; actual19c/26ai execution Pending |
+| R38 Oracle endpoints | V13 + opt-in test | Original suites passed on19c/26ai; new DDL-state suite pending |
 | R39 document scalars | V14/V15 | Explicit text representation with original metadata; no numeric JSON reparsing |
 
 ## Review findings and fixes
@@ -189,3 +189,19 @@ Oracle AST DML-versus-DDL classification unit test passed. The new Oracle DDL
 observer test compiles but requires parent actual-server CI: successfulDDL and
 failedDDL attempt can commit earlier DML, so state becomes Unknown while the
 connection may remain Ready. No local Oracle endpoint PASS is inferred.
+
+Parent endpoint evidence: Oracle19c ADB TCPS run46933377361 and Oracle26ai Free
+run46932330831 used ojdbc17 23.26.4.0.0/Java17/Linux client and passed the original
+scalar/metadata/DML observer suite. Neo4j native macOS/Windows run46933478799
+passed its scalar SQL translation suite. These are distinct from the newly added
+OracleDDL/state test; that new test awaits both Oracle reruns. GUI, all Oracle
+types and TCPS on26 remain separate evidence. See COMPATIBILITY links.
+
+F03/F06/F07 correction regression: PG7tests passed63.84s, SQLite4tests
+passed13.59s and JDBCfixture5tests passed. PostgreSQL timer test now requires
+Timeout and preserved57014, while explicit user cancel requires Cancelled.
+Explicit rollback-close failure preserves40001/vendor71, attempts driver close,
+returns Broken/Unknown with outcome_known=false and reaps the worker. The native
+fault suite now includes missing/malformed error bodies and invalid ok type, all
+requiring Broken and actual process exit. Default8unit+5native+1doctest and
+clippy passed. No production public signature change was needed.

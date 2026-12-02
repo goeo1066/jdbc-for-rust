@@ -246,3 +246,11 @@ Oracle SQL은 기존 단일문장 AST를 재사용한다. Query/Insert/Update/De
 Supported capability는 명시 adapter+driver가 제공하는 기능이며 모든버전/OS 검증인증이나현재연결정상보장이 아니다. 미식별driver의 supportsTransactions=true만으로Supported로승격하지 않는다. 버전별실증은COMPATIBILITY 별도표이다. streaming은PostgreSQL product와org.postgresql.Driver가일치하고 명시manual모드에서만Supported로갱신되며 AutoCommit/SQLite/generic은Unknown이다. 실제사용에는Ready와ManualIdle/Active, forward-only/positivefetchsize/singleSQL조건이필요하다.
 
 metadata query_timeout>0은 min(query_timeout,request_timeout)의 요청전체supervisor기한이다. JDBC metadata호출은ResultSet이반환될때까지 Statement를노출하지않을수있으므로 시간이초과되면kill/reap후Timeout, Broken, Unknown transaction, outcome_known=false를반환한다. query_timeout=0은request_timeout만적용한다. 이는 정상JDBC metadata예외의SQLState/vendorcode보존과별개다. row/cell/pagecaps는반환된결과에계속적용한다.
+
+## 21. 단계5 오류 경계 교정
+
+명시 close(RollbackPending)에서 rollback/getAutoCommit/close 실패를 성공으로 숨기지 않는다. 다른 cleanup을 계속 시도한 뒤 최초 SQLException의 SQLState/vendor code를 보존하고 Broken/Unknown/outcome_known=false를 반환하며 worker를 회수한다. Drop은 동일 cleanup을 best effort로 수행한다.
+
+worker error envelope의 ok 타입, error 필드 및 Error schema가 잘못되면 Protocol 오류와 함께 worker를 kill/reap한다. 정상 JDBC 오류의 의미와 malformed protocol을 구분한다.
+
+PostgreSQL native JDBC timer는 사용자취소와 같은 SQLState57014를 사용하므로 worker 독립 타이머가 최초원인을 기록한 뒤 Statement.cancel을 호출한다. 이 경로에서는 중복 native timer를 끈다. 사용자 cancel이 먼저면 Cancelled, timer가 먼저면 Timeout이며 원래 SQLState/vendor code는 유지한다. SQLite도 같은 세대별 의도 보존 원칙을 사용한다. 강제 supervisor timeout은 별도로 Broken/Unknown 결과이다.

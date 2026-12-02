@@ -84,8 +84,9 @@ The test checks NUMBER precision, NULL, timestamp, independent observer commit
 and rollback, and column metadata. Setup/cleanup DDL runs outside the tested
 manual transaction. Panic cleanup attempts rollback, closes the writer and
 drops its own table. A killed process can leave the disposable table behind.
-No endpoint was available during implementation: compilation is verified but
-Oracle19c and26ai remain **Pending**, not PASS.
+The original suite has now passed parent-run Oracle19c ADB TCPS and26ai Free
+Linux/Java17 endpoints with ojdbc17 23.26.4.0.0; see COMPATIBILITY run links.
+The later OracleDDL boundary/state test awaits new endpoint runs.
 
 [Oracle driver/JDK/database matrix](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/JDBC-getting-started.html)
 and [Oracle value mapping](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/accessing-and-manipulating-Oracle-data.html)
