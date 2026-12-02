@@ -9,6 +9,8 @@ named Oracle, Neo4j and Cassandra compatibility suites. It remains an alpha
 implementation with the limits recorded in the compatibility matrix. It is not yet a general compatibility guarantee for all
 JDBC drivers or a stable production release.
 
+For the native SQL editor, grid and schema browser, see [DB Workbench](https://github.com/goeo1066/db-workbench). Download the runtime ZIP for your OS from [JDBC for Rust releases](https://github.com/goeo1066/jdbc-for-rust/releases). The desktop app download includes its own matching runtime.
+
 ## Current scope
 
 - PostgreSQL: typed query/update results, prepared parameters, finite page/row
@@ -16,7 +18,7 @@ JDBC drivers or a stable production release.
 - SQLite: file-based Xerial JDBC connections, scalar/BLOB results, prepared
   parameters, pagination, table/column/primary-key metadata, transactions,
   cancellation and worker-enforced query deadlines.
-- Oracle19c ADB (TCPS) and26ai Free: named Linux/Java17/ojdbc17 endpoint suites
+- Oracle 19c ADB (TCPS) and 26ai Free: named Linux/Java17/ojdbc17 endpoint suites
   passed, including DDL-state observers at ecb20fd; see exact compatibility runs.
 - Neo4j: opt-in scalar SQL translation through the official JDBC driver; native
   Cypher and graph-object results are outside the current API.
@@ -26,7 +28,7 @@ JDBC drivers or a stable production release.
   generic SQL grammar and unknown capabilities. Cypher, Gremlin and other
   non-SQL query languages need dedicated adapters and are not promised.
 
-The named PostgreSQL10–19 patch versions passed the frozen macOS matrix.
+The named PostgreSQL 10–19 patch versions passed the frozen macOS matrix.
 Other patches and platforms require their own evidence. See
 [validation evidence](docs/VALIDATION.md) and [compatibility](docs/COMPATIBILITY.md).
 
@@ -74,6 +76,13 @@ release code should set absolute `java_path` and `worker_jar` values.
 
 ## Rust API
 
+Add the matching Git tag to your Cargo dependencies and point the session at the extracted runtime. On Windows the Java filename is `java.exe`. Register the database vendor's driver JAR separately.
+
+```toml
+[dependencies]
+jdbc-for-rust = { git = "https://github.com/goeo1066/jdbc-for-rust", tag = "v0.1.0-alpha.1" }
+```
+
 ```rust,no_run
 use jdbc_for_rust::*;
 use std::{collections::BTreeMap, time::Duration};
@@ -91,6 +100,8 @@ fn query(password: String) -> Result<()> {
     let options = ConnectOptions {
         url: "jdbc:postgresql://localhost/example".into(),
         properties: BTreeMap::from([
+            ("sslmode".into(), "verify-full".into()),
+            ("sslrootcert".into(), "/certificates/database-ca.pem".into()),
             ("user".into(), "example".into()),
             ("password".into(), password),
         ]),
@@ -194,9 +205,9 @@ Neo4j uses the official JDBC full-bundle with explicit
 remains a single-statement interface; native Cypher and graph-object rendering
 are not enabled. See [Neo4j/Oracle test setup](docs/NEO4J-AND-ORACLE-TESTING.md)
 for version-specific evidence, limits and opt-in endpoint tests. Oracle endpoint
-passes do not certify GUI behavior, every vendor type or TCPS on26ai.
+passes do not certify GUI behavior, every vendor type or TCPS on 26ai.
 
-The final macOS PostgreSQL10–19 matrix passed all80JDBC/TLS checks with one frozen
-worker and pgJDBC42.7.15. Exact patch versions, hashes, scope and limitations are
+The final macOS PostgreSQL 10–19 matrix passed all 80 JDBC/TLS checks with one frozen
+worker and pgJDBC 42.7.15. Exact patch versions, hashes, scope and limitations are
 listed in [POSTGRES-VERSIONS](docs/POSTGRES-VERSIONS.md). Native Windows evidence
 is tracked separately; a macOS version matrix is not a Windows execution claim.
