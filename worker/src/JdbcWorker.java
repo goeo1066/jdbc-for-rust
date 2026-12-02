@@ -35,6 +35,7 @@ public final class JdbcWorker {
   static volatile boolean closed;
   static volatile boolean broken;
   static String product = "";
+  static boolean cassandraTextAdapter;
   static int maxFrame;
   static Cursor cursor;
   static long nextResult = 1;
@@ -194,6 +195,8 @@ public final class JdbcWorker {
         if (enabled && !connection.getAutoCommit() && !tx.equals("manual_idle"))
           throw new Problem("invalid_argument", "commit or rollback before enabling auto-commit");
         connection.setAutoCommit(enabled);
+        if (connection.getAutoCommit() != enabled)
+          throw new Problem("unsupported", "driver did not switch transaction mode");
         tx = enabled ? "auto_commit" : "manual_idle";
         yield object();
       }
@@ -303,6 +306,8 @@ public final class JdbcWorker {
             "tls_verified")) caps.addProperty(key, "unknown");
     boolean postgres =
         product.equals("PostgreSQL") && driverClass.getName().equals("org.postgresql.Driver");
+    cassandraTextAdapter = product.equals("Cassandra")
+        && driverClass.getName().equals("com.ing.data.cassandra.jdbc.CassandraDriver");
     boolean sqlite = product.equals("SQLite") && driverClass.getName().equals("org.sqlite.JDBC");
     boolean knownAdapter =
         postgres
@@ -310,7 +315,9 @@ public final class JdbcWorker {
             || (product.equals("Oracle")
                 && driverClass.getName().equals("oracle.jdbc.OracleDriver"))
             || (product.equals("Neo4j")
-                && driverClass.getName().equals("org.neo4j.jdbc.Neo4jDriver"));
+                && driverClass.getName().equals("org.neo4j.jdbc.Neo4jDriver"))
+            || (product.equals("Cassandra")
+                && driverClass.getName().equals("com.ing.data.cassandra.jdbc.CassandraDriver"));
     if (md != null && knownAdapter) {
       try {
         caps.addProperty("transactions", md.supportsTransactions() ? "supported" : "unsupported");
@@ -654,7 +661,11 @@ public final class JdbcWorker {
           Types.CLOB,
           Types.NCLOB -> {
         tag = "text";
-        value = limitedText(rows.getCharacterStream(i), max);
+        // ING 5.0.5 getCharacterStream delegates to getBytes, which requests a
+        // ByteBuffer codec even for TEXT. Its getString uses the proper text codec.
+        // Driver-side scalar materialization remains bounded by the worker heap;
+        // the common UTF-8 check below enforces our returned-cell budget.
+        value = cassandraTextAdapter ? rows.getString(i) : limitedText(rows.getCharacterStream(i), max);
       }
       case Types.OTHER -> {
         if (!Set.of("uuid", "json", "jsonb").contains(typeName))

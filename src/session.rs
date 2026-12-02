@@ -921,6 +921,14 @@ impl Session {
         Ok(())
     }
     pub fn set_auto_commit(&mut self, enabled: bool) -> Result<()> {
+        if !enabled && self.capabilities.transactions == Support::Unsupported {
+            let mut error = Error::new(
+                ErrorKind::Unsupported,
+                "This driver does not support manual transactions",
+            );
+            error.session_state = self.state();
+            return Err(error);
+        }
         self.transaction("set_auto_commit", json!({"enabled":enabled}))?;
         self.capabilities.streaming = if !enabled && self.streaming_eligible {
             Support::Supported

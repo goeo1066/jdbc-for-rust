@@ -166,3 +166,10 @@ PostgreSQL JSON/JSONB/UUID 및 SQLite JSON TEXT는 text Value로 전달하되 JD
 ## 12. 단계5 교정 기준선 — 기존 R08/R11/R13/R15/R19/R28
 
 ManualFailed는 명시 rollback 전 일반execute/metadata/commit/auto-commit설정으로 해제되지 않는다. Oracle DML은 기존 수동 상태를 유지하되 AST에서 DDL/불확실 경계로 분류한 문장은 성공·실패 시도 모두 Unknown으로 남긴다. 이는 ConnectionState::Broken 강제종료와 다르며, ready 연결에서 결과를 별도관찰하고 명시commit/rollback으로 상태를 정리한다. metadata query_timeout은 JDBC 호출이 Statement를 노출하기 전부터 supervisor 기한으로 적용하고, 만료시 강제종료/Unknown outcome을 검증한다. capability는 adapter/driver의 조건부 기능이며 버전별실행PASS와 구분한다.
+
+
+## Optional wide-column compatibility
+
+Exercise a user-registered Cassandra JDBC full bundle against one disposable Apache Cassandra 5.0 node. Read a known keyspace and real server version. Verify prepared scalar values, null, exact BIGINT, a bounded page, metadata and the lack of manual transaction support. Record the client OS, JDK and versions. A passing result qualifies only this subset of CQL.
+
+Acceptance explicitly binds SQL NULL, checks a second page, distinguishes row-limit exhaustion, and verifies oversized UTF-8 text rejection followed by metadata reuse. Driver streaming is not inferred from these paging checks.

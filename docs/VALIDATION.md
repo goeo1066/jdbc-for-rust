@@ -226,3 +226,28 @@ separate evidence requirements. A design goal or workflow file is not a PASS.
 The cleaned-up matrix helper was separately executed against PostgreSQL19.0
 at80b162e:7JDBC+1TLS tests passed in110.75s; source/worker guards
 and stop/cleanup succeeded. The original ten-version evidence remains0bf1846.
+
+## Cassandra step5 acceptance
+
+The optional wide-column goal in phase1, the phase2 isolated worker/cap contract,
+and the phase3 ING source reference were checked against actual execution.
+[Run46936208418](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46936208418)
+at `84c946f11661181911448bb517e9dfd85b803c48` passes the full Cassandra scalar
+suite on the product reduced Java17 module set. See [exact scope](CASSANDRA.md).
+The observed TEXT/ByteBuffer mismatch was a driver character-stream behavior,
+fixed only for the identified ING adapter with returned UTF-8 limits retained.
+No classloader, Java module or public API changes were necessary.
+
+Local checks also passed:9 Rust unit tests,5 native malformed/timeout/reaping
+fixture tests, all-targets Clippy with warnings denied, formatting and4 Python
+download-policy tests. The common build dependency downloader retries only
+HTTP429/5xx at most5times, honors Retry-After with a30s sleep ceiling, and leaves
+checksum failures and HTTP401/403/404 fatal. One intervening CI run failed at
+Maven429 before any DB test; this is not counted as a compatibility pass.
+These Cassandra checks do not upgrade unrelated platform or vendor evidence.
+
+Native runtime follow-up at3d1392a passed both macOSARM64 and Windowsx64:
+[run46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583).
+Windows requires an ASCII runtime installation path; its Unicode runtime probe
+is recorded as unsupported observed failure. Unicode DB/JAR paths and ASCII
+runtime with spaces passed. See [platform details](PLATFORM-VALIDATION.md).

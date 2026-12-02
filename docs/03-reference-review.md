@@ -161,3 +161,15 @@ R39→2단계19절→실제 PG/SQLite tests를 연결한다. [PostgreSQL JSON](h
 ## 10. 단계5 교정 재검토
 
 R15/R28 SQLite 실제실패후INSERT→commit 재현으로 rollback-required상태가덮어써지는개발결함을확인했다. 상태sticky회귀를추가한다. R19는드라이버보고와검증인증의혼합을수정하여adapter조건/compatibility증거를분리한다. R11/R13은metadata쿼리옵션이기존globalwatchdog에묻혀있던결함을요청별기한으로수정한다. OracleDDL의implicitcommit은[Oracle SQL COMMIT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/COMMIT.html)경계이며단일SQL검사로차단됐다고주장하지않는다. 새Oracleobserver회귀는성공DDL및실패DDL시도전DML가시성을구분하고기존DML상태를보존한다. 공개API변경없이privatewire필드만추가하며기존PG/SQLite회귀를유지한다.
+
+
+## Wide-column database review
+
+The [ING Cassandra JDBC driver](https://github.com/ing-bank/cassandra-jdbc-wrapper) documents Java 17 and its CQL connection URL. The [DBeaver Cassandra documentation](https://github.com/dbeaver/dbeaver/wiki/Cassandra) distinguishes schema browsing and CQL execution. The compatibility target uses these two functions and the existing JDBC API. Use a local disposable node from the [Apache project](https://cassandra.apache.org/doc/latest/cassandra/installing/installing.html) for acceptance. General CQL batches, collections, TLS and multi-node operation each need a separate test.
+
+The pinned 5.0.5 [CassandraResultSet source](https://github.com/ing-bank/cassandra-jdbc-wrapper/blob/v5.0.5/src/main/java/com/ing/data/cassandra/jdbc/CassandraResultSet.java)
+implements character streams through the binary getter. Actual run
+[46935116099](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935116099)
+confirmed the TEXT/ByteBuffer codec mismatch after successful reduced-JRE
+connection. The narrow scalar-text adapter retains returned-cell byte budgets;
+its acceptance includes an oversized UTF-8 text error followed by metadata reuse.
