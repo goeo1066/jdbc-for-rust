@@ -564,7 +564,7 @@ fn oracle_cpu_cancellation_control() {
     let cancel = s.cancellation_handle();
     let handle = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(700));
-        cancel.cancel().unwrap()
+        cancel.cancel()
     });
     let error = s
         .execute(
@@ -576,7 +576,17 @@ fn oracle_cpu_cancellation_control() {
             },
         )
         .unwrap_err();
-    assert_eq!(handle.join().unwrap().status, CancelStatus::Requested);
+    match handle.join().unwrap() {
+        Ok(receipt) => assert_eq!(receipt.status, CancelStatus::Requested),
+        Err(cancel_error) => {
+            // A supervisor kill can win while the control request is still in flight.
+            assert_eq!(s.state().connection, ConnectionState::Broken);
+            assert!(matches!(
+                cancel_error.kind,
+                ErrorKind::WorkerExited | ErrorKind::Timeout | ErrorKind::Closed
+            ));
+        }
+    }
     eprintln!(
         "oracle CPU cancel control: kind={:?} SQLState={:?} vendor={:?} connection={:?}",
         error.kind,

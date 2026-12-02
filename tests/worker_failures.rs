@@ -348,3 +348,15 @@ fn oracle_execute_fetch_and_late_reply_obey_query_grace() {
         fixture.assert_reaped();
     }
 }
+
+#[test]
+fn invalid_connect_capabilities_are_reaped_before_error_return() {
+    let fixture = Fixture::new("connect_caps_invalid");
+    let error = match fixture.connect() {
+        Ok(_) => panic!("malformed connect capabilities accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::Protocol);
+    assert_eq!(error.session_state.connection, ConnectionState::Broken);
+    fixture.assert_reaped();
+}

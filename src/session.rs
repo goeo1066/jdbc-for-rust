@@ -655,6 +655,7 @@ impl Session {
         session.capabilities =
             serde_json::from_value(response.get("capabilities").cloned().unwrap_or(json!({})))
                 .map_err(|_| {
+                    let _ = session.shared.force_close();
                     session.shared.failure(
                         ErrorKind::Protocol,
                         "invalid connection capabilities",
