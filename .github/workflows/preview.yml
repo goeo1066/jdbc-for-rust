@@ -45,6 +45,7 @@ jobs:
             test "${#bundles[@]}" -eq 1
             cp "${bundles[0]}" release/
           done
+          python scripts/verify_release.py --tag "$RELEASE_TAG" --source-commit "$(git rev-parse HEAD)" release/*.zip
           cd release
           test "$(find . -name '*.zip' | wc -l)" -eq 2
           sha256sum *.zip > SHA256SUMS
