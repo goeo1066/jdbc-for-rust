@@ -1,0 +1,14 @@
+/target/
+/dist/
+/.worktrees/
+.DS_Store
+.env
+.env.*
+*.log
+*.jks
+*.p12
+*.key
+*.pem
+/local/
+/runtime/
+/drivers/
