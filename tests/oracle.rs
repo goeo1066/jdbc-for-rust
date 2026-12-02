@@ -6,6 +6,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 fn connect() -> Session {
+    connect_overrides(BTreeMap::new()).unwrap()
+}
+fn connect_overrides(overrides: BTreeMap<String, String>) -> Result<Session> {
     let runtime = RuntimeConfig {
         java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
         worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
@@ -39,6 +42,7 @@ fn connect() -> Session {
         properties.insert("oracle.net.wallet_location".into(), pem_uri);
         properties.insert("oracle.net.ssl_server_dn_match".into(), "true".into());
     }
+    properties.extend(overrides);
     Session::connect(
         runtime,
         driver,
@@ -48,7 +52,6 @@ fn connect() -> Session {
             connect_timeout: Duration::from_secs(10),
         },
     )
-    .unwrap()
 }
 fn rows(s: &mut Session, sql: &str) -> Vec<Vec<Value>> {
     match s.execute(sql, &[], ExecuteOptions::default()).unwrap() {
@@ -200,4 +203,228 @@ fn oracle_ddl_commit_boundaries_remain_unknown_until_explicit_resolution() {
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
+}
+
+#[test]
+#[ignore = "requires actual Oracle fixture"]
+fn oracle_unicode_raw_blob_bindings_pages_and_error_reuse() {
+    let mut s = connect();
+    let table = format!(
+        "JDBC_B_{:x}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    update(
+        &mut s,
+        &format!(
+            "CREATE TABLE {table} (ID NUMBER(10), LABEL VARCHAR2(100 CHAR), R RAW(100), B BLOB)"
+        ),
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let parameter = |index, value, sql_type| Parameter {
+            index,
+            value,
+            sql_type,
+            scale_or_length: 0,
+            type_name: None,
+        };
+        for id in 1..=5 {
+            let params = [
+                parameter(1, Value::Int32(id), 4),
+                parameter(2, Value::Text("한글 워크시트 😀".into()), 12),
+                parameter(3, Value::Bytes(vec![0, 1, 127, 255]), -3),
+                parameter(4, Value::Bytes(vec![0, 255, 3, 4, 5]), 2004),
+            ];
+            s.execute(
+                &format!("INSERT INTO {table} VALUES (?, ?, ?, ?)"),
+                &params,
+                ExecuteOptions::default(),
+            )
+            .unwrap();
+        }
+        let result = s
+            .execute(
+                &format!("SELECT LABEL, R, B FROM {table} ORDER BY ID"),
+                &[],
+                ExecuteOptions {
+                    page_rows: 2,
+                    row_limit: 4,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let QueryResult::Rows {
+            result_id, page, ..
+        } = result
+        else {
+            panic!("expected rows")
+        };
+        let expected = vec![
+            Value::Text("한글 워크시트 😀".into()),
+            Value::Bytes(vec![0, 1, 127, 255]),
+            Value::Bytes(vec![0, 255, 3, 4, 5]),
+        ];
+        assert_eq!(page.rows, vec![expected.clone(), expected.clone()]);
+        assert!(page.has_more);
+        let page = s.fetch(result_id, 2).unwrap();
+        assert_eq!(page.rows, vec![expected.clone(), expected]);
+        assert!(page.limit_reached);
+        assert!(!page.has_more);
+        let error = s
+            .execute(
+                &format!("SELECT LABEL FROM {table}"),
+                &[],
+                ExecuteOptions {
+                    max_cell_bytes: 8,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ValueTooLarge);
+        assert_eq!(s.state().connection, ConnectionState::Ready);
+        assert_eq!(
+            rows(&mut s, "SELECT 1 FROM dual")[0][0],
+            Value::Decimal("1".into())
+        );
+        let error = s
+            .execute(
+                "SELECT JDBC_TEST_MISSING_COLUMN FROM dual",
+                &[],
+                ExecuteOptions::default(),
+            )
+            .unwrap_err();
+        assert!(error.sql_state.is_some());
+        assert_eq!(error.vendor_code, Some(904));
+        assert_eq!(
+            rows(&mut s, "SELECT 1 FROM dual")[0][0],
+            Value::Decimal("1".into())
+        );
+    }));
+    let _ = s.execute(
+        &format!("DROP TABLE {table} PURGE"),
+        &[],
+        ExecuteOptions::default(),
+    );
+    let _ = s.close(ClosePolicy::RollbackPending);
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+#[ignore = "requires fixture JDBC_TEST_SLEEP function"]
+fn oracle_cancel_timeout_reuse_and_forced_uncertainty() {
+    let mut s = connect();
+    let cancel = s.cancellation_handle();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        cancel.cancel().unwrap()
+    });
+    let error = s
+        .execute(
+            "SELECT JDBC_TEST_SLEEP(8) FROM dual",
+            &[],
+            ExecuteOptions {
+                query_timeout: Duration::from_secs(20),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    handle.join().unwrap();
+    eprintln!(
+        "oracle explicit cancel: kind={:?} state={:?} vendor={:?}",
+        error.kind, error.sql_state, error.vendor_code
+    );
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert_eq!(error.vendor_code, Some(1013));
+    assert!(error.sql_state.is_some());
+    assert_eq!(s.state().connection, ConnectionState::Ready);
+    assert_eq!(
+        rows(&mut s, "SELECT 1 FROM dual")[0][0],
+        Value::Decimal("1".into())
+    );
+    let error = s
+        .execute(
+            "SELECT JDBC_TEST_SLEEP(8) FROM dual",
+            &[],
+            ExecuteOptions {
+                query_timeout: Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    eprintln!(
+        "oracle query timeout: kind={:?} state={:?} vendor={:?}",
+        error.kind, error.sql_state, error.vendor_code
+    );
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(error.sql_state.is_some());
+    assert_eq!(s.state().connection, ConnectionState::Ready);
+    assert_eq!(
+        rows(&mut s, "SELECT 1 FROM dual")[0][0],
+        Value::Decimal("1".into())
+    );
+    let cancel = s.cancellation_handle();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        cancel.force_close().unwrap();
+    });
+    let error = s
+        .execute(
+            "SELECT JDBC_TEST_SLEEP(5) FROM dual",
+            &[],
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(s.state().connection, ConnectionState::Broken);
+    assert_eq!(s.state().transaction, TransactionState::Unknown);
+    assert!(!error.outcome_known);
+}
+
+#[test]
+#[ignore = "requires Oracle19c TCPS plus wrong trust fixture"]
+fn oracle_tcps_negative_trust_and_identity_are_rejected_and_redacted() {
+    let wrong_store =
+        env::var("JDBC_TEST_ORACLE_WRONG_TRUSTSTORE").expect("negative TLS fixture required");
+    for overrides in [
+        BTreeMap::from([("javax.net.ssl.trustStore".into(), wrong_store)]),
+        BTreeMap::from([(
+            "oracle.net.ssl_server_cert_dn".into(),
+            "CN=not-the-oracle-server.invalid".into(),
+        )]),
+    ] {
+        let error = match connect_overrides(overrides) {
+            Ok(mut s) => {
+                let _ = s.close(ClosePolicy::RollbackPending);
+                panic!("invalid TLS identity accepted")
+            }
+            Err(e) => e,
+        };
+        assert!(
+            error.sql_state.is_some(),
+            "driver TLS SQLState must survive"
+        );
+        assert!(error.vendor_code.is_some());
+        assert_eq!(error.session_state.connection, ConnectionState::Broken);
+        let debug = format!("{error:?}");
+        for key in [
+            "JDBC_TEST_ORACLE_PASSWORD",
+            "JDBC_TEST_ORACLE_TRUST_PASSWORD",
+        ] {
+            assert!(!debug.contains(&env::var(key).unwrap()));
+        }
+        eprintln!(
+            "oracle TLS rejection: kind={:?} state={:?} vendor={:?}",
+            error.kind, error.sql_state, error.vendor_code
+        );
+    }
+    let mut s = connect();
+    assert_eq!(
+        rows(&mut s, "SELECT 1 FROM dual")[0][0],
+        Value::Decimal("1".into())
+    );
+    s.close(ClosePolicy::RollbackPending).unwrap();
 }

@@ -161,3 +161,14 @@ R39→2단계19절→실제 PG/SQLite tests를 연결한다. [PostgreSQL JSON](h
 ## 10. 단계5 교정 재검토
 
 R15/R28 SQLite 실제실패후INSERT→commit 재현으로 rollback-required상태가덮어써지는개발결함을확인했다. 상태sticky회귀를추가한다. R19는드라이버보고와검증인증의혼합을수정하여adapter조건/compatibility증거를분리한다. R11/R13은metadata쿼리옵션이기존globalwatchdog에묻혀있던결함을요청별기한으로수정한다. OracleDDL의implicitcommit은[Oracle SQL COMMIT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/COMMIT.html)경계이며단일SQL검사로차단됐다고주장하지않는다. 새Oracleobserver회귀는성공DDL및실패DDL시도전DML가시성을구분하고기존DML상태를보존한다. 공개API변경없이privatewire필드만추가하며기존PG/SQLite회귀를유지한다.
+
+## Oracle operational gate references
+
+[Oracle JDBC troubleshooting](https://docs.oracle.com/en/database/oracle/oracle-database/21/jjdbc/JDBC-troubleshooting.html)
+explains that Statement.cancel and setQueryTimeout may be delayed and cannot
+guarantee a responsive network peer. Therefore actual short test-schema sleeps
+check clean cancellation, while the supervisor remains a separate safety bound.
+[OracleConnection TLS properties](https://docs.oracle.com/en/database/oracle/oracle-database/26/jajdb/oracle/jdbc/OracleConnection.html)
+define server-DN matching independently of trust anchors. Test each negative
+condition separately; a trusted connection alone proves neither negative case.
+This extension retains phase1 goals and phase2 resource/security boundaries.

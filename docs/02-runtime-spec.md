@@ -258,3 +258,15 @@ metadata query_timeout>0은 min(query_timeout,request_timeout)의 요청전체su
 worker error envelope의 ok 타입, error 필드 및 Error schema가 잘못되면 Protocol 오류와 함께 worker를 kill/reap한다. 정상 JDBC 오류의 의미와 malformed protocol을 구분한다.
 
 PostgreSQL native JDBC timer는 사용자취소와 같은 SQLState57014를 사용하므로 worker 독립 타이머가 최초원인을 기록한 뒤 Statement.cancel을 호출한다. 이 경로에서는 중복 native timer를 끈다. 사용자 cancel이 먼저면 Cancelled, timer가 먼저면 Timeout이며 원래 SQLState/vendor code는 유지한다. SQLite도 같은 세대별 의도 보존 원칙을 사용한다. 강제 supervisor timeout은 별도로 Broken/Unknown 결과이다.
+
+## Oracle operational gate mechanics
+
+Use isolated Docker fixtures only. Fixture setup installs JDBC_TEST_SLEEP(seconds)
+in the temporary test schema via SQLPlus; product execution remains one SELECT,
+with no general PL/SQL bypass. Grant only CREATE SESSION/TABLE and quota for the
+application role; create the sleep function from fixture administration and grant
+its owner only the package access needed to compile. ADB tests move from ADMIN
+to the same restricted application schema. Bounded cancellation tests cap waits
+and accept no silent retries or automatic replay. Driver SQL failure must retain
+its SQLState/vendor code; supervisor termination must be Broken/Unknown instead
+of claiming a confirmed rollback. TLS failures are isolated failed connects.

@@ -44,6 +44,12 @@ column matrix_ts new_value default_ts noprint
 select default_tablespace matrix_ts from dba_users where username='JDBC_MATRIX';
 alter user jdbc_matrix quota 10M on "&default_ts";
 grant create session, create table to jdbc_matrix;
+create or replace function jdbc_matrix.JDBC_TEST_SLEEP(seconds number) return number authid definer as
+begin
+  sys.dbms_session.sleep(least(greatest(seconds, 0), 10));
+  return 1;
+end;
+/
 select banner_full from v$version;
 exit
 """
@@ -52,7 +58,7 @@ exit
             result.check_returncode()
             port = subprocess.check_output(["docker", "port", name, "1521/tcp"], text=True).strip().rsplit(":", 1)[1]
             env.update(JDBC_TEST_ORACLE_JAR=str(jar), JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@//127.0.0.1:{port}/FREEPDB1", JDBC_TEST_ORACLE_USER="jdbc_matrix", JDBC_TEST_ORACLE_PASSWORD=password, JDBC_TEST_JAVA=str(Path(env["JAVA_HOME"], "bin/java")), JDBC_TEST_WORKER=str(ROOT / "target/worker/jdbc-worker.jar"))
-            subprocess.run(["cargo", "test", "--locked", "--test", "oracle", "--", "--ignored", "--test-threads=1"], env=env, cwd=ROOT, check=True, timeout=600)
+            subprocess.run(["cargo", "test", "--locked", "--test", "oracle", "--", "--ignored", "--test-threads=1", "--nocapture", "--skip", "oracle_tcps_negative"], env=env, cwd=ROOT, check=True, timeout=600)
         finally:
             subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, check=False)
 

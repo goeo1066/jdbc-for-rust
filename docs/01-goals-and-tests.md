@@ -166,3 +166,13 @@ PostgreSQL JSON/JSONB/UUID 및 SQLite JSON TEXT는 text Value로 전달하되 JD
 ## 12. 단계5 교정 기준선 — 기존 R08/R11/R13/R15/R19/R28
 
 ManualFailed는 명시 rollback 전 일반execute/metadata/commit/auto-commit설정으로 해제되지 않는다. Oracle DML은 기존 수동 상태를 유지하되 AST에서 DDL/불확실 경계로 분류한 문장은 성공·실패 시도 모두 Unknown으로 남긴다. 이는 ConnectionState::Broken 강제종료와 다르며, ready 연결에서 결과를 별도관찰하고 명시commit/rollback으로 상태를 정리한다. metadata query_timeout은 JDBC 호출이 Statement를 노출하기 전부터 supervisor 기한으로 적용하고, 만료시 강제종료/Unknown outcome을 검증한다. capability는 adapter/driver의 조건부 기능이며 버전별실행PASS와 구분한다.
+
+## Oracle operational acceptance extension
+
+For each actual19c/26ai fixture, verify bounded pages plus fetch, Unicode VARCHAR2,
+RAW/BLOB prepared binding, cell-limit failure and connection reuse. Exercise a
+test-schema sleep function through SELECT to distinguish explicit cancellation,
+query timeout and forced-close uncertainty. On19c TCPS reject an unrelated trust
+anchor and incorrect certificate identity, preserve SQLState/vendor evidence and
+mask credential values. Existing exact-decimal, NULL, timestamp, observer/DML/DDL
+and PEM-positive tests remain required. No capability is upgraded before evidence.
