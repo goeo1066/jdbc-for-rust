@@ -81,3 +81,15 @@ Parent-verified native endpoint runs (Java17, Linux client for Oracle):
 These certify the tests at those run commits, not GUI behavior, all vendor types,
 Oracle26TCPS or the newly added OracleDDL/state tests. The latter require reruns
 after the step5 correction commit. Neo4j remains scalar SQL translation coverage.
+
+## Cassandra measured subset
+
+Apache Cassandra 5.0.9 + ING JDBC full bundle 5.0.5 passed actual scalar CQL
+acceptance on Ubuntu24.04 x86_64 with reduced Temurin17.0.21+2 at source
+`84c946f11661181911448bb517e9dfd85b803c48`,
+[CI46936208418](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46936208418).
+Prepared INT/TEXT/BIGINT/NULL, Korean/emoji, exact i64::MAX, two-page fetch, row cap,
+cell cap and recovery, Tables metadata and unsupported manual-transaction guard
+are covered. No additional JRE modules were needed. Authentication/TLS, native
+macOS/Windows Cassandra clients, collections/UDT, broader CQL and multi-node
+operation are not claimed. See [Cassandra scope and reproduction](CASSANDRA.md).
