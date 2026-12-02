@@ -61,7 +61,7 @@ def main():
         fixture = ROOT / 'target' / 'test-fixtures'
         fixture_classes = fixture / 'classes'
         fixture_classes.mkdir(parents=True, exist_ok=True)
-        subprocess.run([javac, '--release', '17', '-d', str(fixture_classes), str(ROOT / 'tests' / 'fixtures' / 'FailingDriver.java')], check=True)
+        subprocess.run([javac, '--release', '17', '-d', str(fixture_classes), *map(str, sorted((ROOT / 'tests' / 'fixtures').glob('*.java')))], check=True)
         subprocess.run([jar, '--create', '--file', str(fixture / 'jdbc-fixtures.jar'), '-C', str(fixture_classes), '.'], check=True)
     print(f'Worker built: {output / "jdbc-worker.jar"}')
 

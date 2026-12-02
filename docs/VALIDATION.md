@@ -13,11 +13,12 @@ integration review, not inferred from these macOS results.
 | V02 | `cargo clippy --all-targets -- -D warnings` | Passed |
 | V03 | `cargo test --test postgres -- --ignored --test-threads=1` | 5 real PostgreSQL tests passed; earlier run 6.25 s, concurrent-build rerun 47.89 s |
 | V04 | `cargo test --test sqlite -- --ignored` | 2 real SQLite file/cancel tests passed; earlier run 1.10 s, concurrent-build rerun 9.94 s |
-| V05 | `cargo test --test worker_sql_errors -- --ignored` | SQLTimeoutException HYT00/1234 and SQLFeatureNotSupportedException 0A000/5678 preserved |
+| V05 | `cargo test --test worker_sql_errors -- --ignored` | 3 tests: exception code/state preserved, optional generic APIs Unknown, overlapping/URL-encoded secrets redacted |
 | V06 | `cargo test --test tls -- --ignored` | Trusted certificate accepted, wrong CA and hostname rejected; SQLState preserved; 1.30 s |
 | V07 | `jdbc-soak --duration-seconds 30 --iterations 210` | 210 iterations / 22 s, 10 cancellations, maximum observed cancel 4 ms, 2 worker recycles, zero unexpected errors |
 | V08 | `cargo test --manifest-path research/jdbc-jvm/Cargo.toml` | 12 original tests + 1 compile doctest passed |
 | V09 | research clippy all-targets `-D warnings` | Passed |
+| V11 | `run_expired_tls.py --cert … --key …` | Actual pgJDBC rejects expired CA-signed localhost certificate before authentication; SQLState 08006; 1.00 s |
 | V10 | `build-worker.py --with-test-fixtures` using Temurin17 | Java17 worker and test-only driver built, pinned Gson+license verified |
 
 V07 is a short exercise, not a long-duration reliability claim. The root agent
@@ -63,12 +64,19 @@ does not inherit JDBC_TEST_PASSWORD or other application credential variables.
 | JDBC_TEST_UNTRUSTED_CA | TLS negative fixture CA |
 | JDBC_TEST_MISMATCH_URL | Reachable PostgreSQL address absent from certificate SAN |
 | JDBC_TEST_SQLITE_JAR | SQLite tests; Xerial driver |
-| JDBC_TEST_FIXTURE_JAR | Test-only FailingDriver JAR |
+| JDBC_TEST_FIXTURE_JAR | Test-only FailingDriver/LimitedDriver JAR |
 
 `build-worker.py --with-test-fixtures` creates
 `target/test-fixtures/jdbc-fixtures.jar` outside the distributable worker folder.
 It must not be bundled as a product driver. The TLS negative suite is a separate
 target so CI without certificates does not silently count it as passed.
+
+For expiration coverage, `tests/fixtures/run_expired_tls.py --cert <expired-cert>
+--key <key>` starts an ephemeral loopback PostgreSQL SSLRequest/TLS fixture and
+runs `tls_expired`. Supply the Java/worker/PG-driver/CA variables above. The
+fixture accepts no authentication data, does not alter the real database server,
+and requires an already expired certificate signed by that trusted CA with a
+matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidence.
 
 ## Requirement-by-requirement review
 
@@ -91,7 +99,7 @@ target so CI without certificates does not silently count it as passed.
 | R15 transactions | observer tests + conservative state | Local pass; generic driver semantics unknown |
 | R16 cleanup | failure fixtures, repeat sessions, file removal | Local pass; long-duration leak evidence pending |
 | R17 diagnostics | real SQLState + subclass fixtures | Local pass |
-| R18 TLS | V06 real driver | Trusted/wrongCA/hostname pass; expired cert JDBC fixture pending |
+| R18 TLS | V06 real driver | Trusted/wrongCA/hostname pass; expired certificate rejected by real pgJDBC (V11) |
 | R19 capabilities | three-state public capability | Implemented; non-tested combinations remain Unknown |
 | R20 reconnect/outcome | force_close Broken, new generation, no replay | Implemented/local pass |
 | R21 IPC | strict framed JSON + fault fixtures | Local pass |

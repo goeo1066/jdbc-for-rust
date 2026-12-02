@@ -235,9 +235,9 @@ public final class JdbcWorker {
             e -> {
               String value = e.getValue().getAsString();
               properties.setProperty(e.getKey(), value);
-              if (!value.isEmpty()) SECRETS.add(value);
+              registerSecret(value);
             });
-    SECRETS.add(url);
+    registerSecret(url);
     long timeout = number(body, "connect_timeout_ms", 1, Integer.MAX_VALUE);
     int seconds = (int) Math.max(1, (timeout + 999) / 1000);
     if (url.startsWith("jdbc:postgresql:")) {
@@ -256,10 +256,29 @@ public final class JdbcWorker {
       throw new Problem("invalid_argument", "driver does not accept URL");
     connection = driver.connect(url, properties);
     if (connection == null) throw new Problem("database", "driver declined connection");
-    connection.setAutoCommit(true);
-    tx = "auto_commit";
-    DatabaseMetaData md = connection.getMetaData();
-    product = md.getDatabaseProductName();
+    Boolean autoCommit = null;
+    try {
+      autoCommit = connection.getAutoCommit();
+      if (!autoCommit) {
+        connection.setAutoCommit(true);
+        autoCommit = true;
+      }
+      tx = "auto_commit";
+    } catch (SQLFeatureNotSupportedException unsupported) {
+      tx = "unknown";
+    }
+    DatabaseMetaData md = null;
+    try {
+      md = connection.getMetaData();
+    } catch (SQLFeatureNotSupportedException unsupported) {
+    }
+    if (md != null) {
+      try {
+        product = md.getDatabaseProductName();
+      } catch (SQLFeatureNotSupportedException unsupported) {
+        product = "";
+      }
+    }
     JsonObject caps = object();
     for (String key :
         List.of(
@@ -273,9 +292,14 @@ public final class JdbcWorker {
             "metadata_primary_keys",
             "streaming",
             "tls_verified")) caps.addProperty(key, "unknown");
-    caps.addProperty("transactions", md.supportsTransactions() ? "supported" : "unsupported");
+    if (md != null) {
+      try {
+        caps.addProperty("transactions", md.supportsTransactions() ? "supported" : "unsupported");
+      } catch (SQLFeatureNotSupportedException unsupported) {
+      }
+    }
     // These paths are implemented for PostgreSQL; compatibility tests define versions.
-    if (md.getDatabaseProductName().equals("PostgreSQL")) {
+    if (product.equals("PostgreSQL")) {
       for (String key :
           List.of(
               "cancellation",
@@ -297,15 +321,26 @@ public final class JdbcWorker {
               "metadata_primary_keys",
               "streaming")) caps.addProperty(key, "supported");
     }
+    String driverVersion = "", databaseVersion = "";
+    if (md != null) {
+      try {
+        driverVersion = md.getDriverVersion();
+      } catch (SQLFeatureNotSupportedException unsupported) {
+      }
+      try {
+        databaseVersion = md.getDatabaseProductVersion();
+      } catch (SQLFeatureNotSupportedException unsupported) {
+      }
+    }
     return object(
         "auto_commit",
-        true,
+        autoCommit,
         "capabilities",
         caps,
         "driver_version",
-        md.getDriverVersion(),
+        driverVersion,
         "database_version",
-        md.getDatabaseProductVersion());
+        databaseVersion);
   }
 
   static JsonObject execute(JsonObject body, Operation operation) throws Exception {
@@ -330,7 +365,7 @@ public final class JdbcWorker {
       timer = deadline(operation, timeout);
       JsonArray parameters = body.getAsJsonArray("parameters");
       for (JsonElement parameter : parameters) bind(statement, parameter.getAsJsonObject());
-      if (!connection.getAutoCommit()) tx = "manual_active";
+      if (tx.startsWith("manual_")) tx = "manual_active";
       if (statement.execute()) {
         cursor = new Cursor(statement.getResultSet(), statement, body);
         retained = true;
@@ -393,7 +428,7 @@ public final class JdbcWorker {
 
   static JsonObject metadata(JsonObject body, Operation operation) throws Exception {
     noCursor();
-    if (!connection.getAutoCommit()) tx = "manual_active";
+    if (tx.startsWith("manual_")) tx = "manual_active";
     JsonObject request = body.getAsJsonObject("request");
     DatabaseMetaData md = connection.getMetaData();
     String catalog = optional(request, "catalog"), schema = optional(request, "schema_pattern");
@@ -774,6 +809,14 @@ public final class JdbcWorker {
         tx);
   }
 
+  static void registerSecret(String value) {
+    if (value.isEmpty()) return;
+    SECRETS.add(value);
+    String encoded = URLEncoder.encode(value, StandardCharsets.UTF_8);
+    SECRETS.add(encoded);
+    SECRETS.add(encoded.replace("+", "%20"));
+  }
+
   static void success(String id, JsonObject body) {
     try {
       send(object("version", 1, "id", id, "ok", true, "body", body, "session_state", state()));
@@ -820,13 +863,20 @@ public final class JdbcWorker {
       } else {
         kind = "unsupported";
       }
+      if (error instanceof SQLException && sqlState != null && sqlState.startsWith("08")) {
+        known = false;
+        tx = "unknown";
+        broken = true;
+      }
       if (error instanceof SQLException && operation != null) {
         if (operation.timedOut) kind = "timeout";
         else if (operation.cancelled && product.equals("SQLite") && vendor != null && vendor == 9)
           kind = "cancelled";
       }
       if (message == null) message = "JDBC operation failed";
-      for (String secret : SECRETS) message = message.replace(secret, "[REDACTED]");
+      List<String> orderedSecrets = new ArrayList<>(SECRETS);
+      orderedSecrets.sort(Comparator.comparingInt(String::length).reversed());
+      for (String secret : orderedSecrets) message = message.replace(secret, "[REDACTED]");
       if (message.length() > 4096) message = message.substring(0, 4096);
       JsonObject err =
           object(
