@@ -156,8 +156,8 @@ def main():
     call([jdk/'bin/jpackage.exe', '--type', 'app-image', '--name', 'JdbcWorker', '--input', ROOT/'target/worker', '--main-jar', 'jdbc-worker.jar', '--main-class', 'JdbcWorker', '--runtime-image', bundle/'runtime', '--java-options', '-Xmx64m', '--win-console', '--dest', image_dir], capture_output=True)
     image = STATE / '한글 jpackage 😀'
     shutil.copytree(image_dir/'JdbcWorker', image)
-    diagnostic = subprocess.run([str(image/'JdbcWorker.exe'), str(MAX_FRAME)], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-    report['jpackage_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr[-2000:]}
+    diagnostic = subprocess.run([str(image/'JdbcWorker.exe'), str(MAX_FRAME)], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+    report['jpackage_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr.decode('utf-8', errors='replace')[-2000:]}
     report['jpackage_unicode'] = measured('jpackage_unicode', [image/'JdbcWorker.exe', str(MAX_FRAME)])
     report['jpackage_bytes'] = sum(p.stat().st_size for p in image.rglob('*') if p.is_file())
     output = ROOT/'target/platform-evidence/windows-unicode-research.json'
