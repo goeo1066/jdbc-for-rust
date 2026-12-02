@@ -1,5 +1,9 @@
 # JDBC for Rust — 1. 전체 기능·목표·검증 계획
 
+> Planning/history document: later correction sections supersede initial proposals.
+> Actual completion is tracked in VALIDATION, COMPATIBILITY and POSTGRES-VERSIONS;
+> planned features and workflow definitions are not test passes.
+
 - 작성일: 2026-12-03 (Asia/Seoul)
 - 단계: 1 / 기획 기준선 0.1 / 구현 및 지원 완료를 선언하지 않음
 - 제품: `jdbc-for-rust`, 독립 Rust 라이브러리와 Java JDBC worker

@@ -6,16 +6,16 @@ cases. Native Windows CI and additional server versions are tracked separately.
 
 ## Verified local combinations
 
-Host: macOS aarch64, Rust 1.98.1. Current repeat tests use Temurin
-17.0.21+2; the initial PostgreSQL bring-up used Corretto 17.0.16.
+Final PostgreSQL matrix host: macOS27.0.1 ARM64, Temurin17.0.21.1+2.
+Earlier PostgreSQL bring-up used Corretto17.0.16/pgJDBC42.7.13; those are historical
+results, separate from the frozen42.7.15 matrix below.
 
 | Database / driver | Connect, query, bind | Types | Tx | Metadata | Cancel/deadline | TLS | Windows x64 |
 |---|---|---|---|---|---|---|---|
-| PostgreSQL 19 / pgJDBC 42.7.13 | PASS | PASS listed scalar set | PASS independent observer | PASS schemas/columns fixture; broader inventory pending | PASS pg_sleep cancel, JDBC timer, force close | PASS verify-full, wrong CA/hostname rejection | Pending native evidence |
+| PostgreSQL10.23/11.22/12.22/13.23/14.25/15.20/16.16/17.12/18.7/19.0 / pgJDBC42.7.15 | PASS macOS named versions | PASS listed scalar/JSON/UUID set | PASS independent observer | PASS tested metadata; broader inventory pending | PASS explicit cancel, worker timer, force-close | PASS actual JDBC verify-full, wrongCA/hostname | Separate native CI; not inferred from macOS matrix |
 | SQLite 3.54.1 / Xerial 3.54.1.0 | PASS file DB | PASS i64/Text/BLOB/NULL, SQLite storage semantics | PASS observer commit/rollback | PASS tables/columns/PK | PASS CPU recursive query cancel and worker timer; race/reuse test | Not applicable to local file | Pending native evidence |
-| PostgreSQL 10–18 | Planned matrix | Pending each server major | Pending | Pending | Pending | Pending | Pending |
-| Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer | PASS Columns | Pending | PASS actual ADB TCPS | Pending |
-| Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer | PASS Columns | Pending | Pending TCPS | Pending |
+| Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | PASS actual ADB TCPS | Pending |
+| Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | Pending TCPS | Pending |
 | Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | PASS scalar suite run46933478799 |
 | Other JDBC / NoSQL / GraphDB | Experimental registration/connection | Unknown | Unknown | Unknown | Unknown | Unknown | Unknown |
 
@@ -79,5 +79,18 @@ Parent-verified native endpoint runs (Java17, Linux client for Oracle):
 [Oracle26ai Free](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46932330831),
 [Neo4j macOS/Windows](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46933478799).
 These certify the tests at those run commits, not GUI behavior, all vendor types,
-Oracle26TCPS or the newly added OracleDDL/state tests. The latter require reruns
-after the step5 correction commit. Neo4j remains scalar SQL translation coverage.
+Oracle26TCPS. Later DDL-state evidence is recorded below at its own source SHA.
+Neo4j remains scalar SQL translation coverage.
+
+Final macOS PostgreSQL10–19 evidence uses source0bf18468697eb9351e0dbd1618a485484f5e8da6,
+worker761b9e3d0cb8c8ad6be7f0035fbc67a19dd60a460efebdebb3bd29ed69ce231b
+and pgJDBC42.7.15. See [all ten rows](POSTGRES-VERSIONS.md). This does not certify
+every patch release or all platforms. Legacy OpenSSL1.1.1w was only a server-side
+fixture dependency for10/11, never a shipped client component.
+
+OracleDDL/state reruns passed at sourceecb20fd:
+[19c ADB TCPS PKCS12+PEM](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46933801148),
+[26ai Free](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46933801167).
+Earlier text that called that suite pending describes pre-rerun evidence. The
+final0bf1846 native PG/SQLite run46934195266 was still under Windows launcher
+investigation when this matrix was recorded; do not convert that run to PASS.

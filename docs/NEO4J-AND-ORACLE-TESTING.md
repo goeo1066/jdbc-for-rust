@@ -86,12 +86,13 @@ manual transaction. Panic cleanup attempts rollback, closes the writer and
 drops its own table. A killed process can leave the disposable table behind.
 The original suite has now passed parent-run Oracle19c ADB TCPS and26ai Free
 Linux/Java17 endpoints with ojdbc17 23.26.4.0.0; see COMPATIBILITY run links.
-The later OracleDDL boundary/state test awaits new endpoint runs.
+OracleDDL boundary/state tests also passed at ecb20fd in runs46933801148(19c)
+and46933801167(26ai); see the source-specific compatibility links.
 
 [Oracle driver/JDK/database matrix](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/JDBC-getting-started.html)
 and [Oracle value mapping](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/accessing-and-manipulating-Oracle-data.html)
 provide driver selection guidance; Oracle's certification is separate from this
-library's endpoint evidence. TCPS, LOBs, timezone vendor codes, PL/SQL and Oracle
+library's endpoint evidence. TCPS on26ai, LOBs, timezone vendor codes, PL/SQL and Oracle
 cancellation require further dedicated coverage.
 
 ## Dedicated native CI
@@ -110,6 +111,7 @@ The server runs with the documented console entry point, without installing a
 Windows service. [Windows installation](https://neo4j.com/docs/operations-manual/current/installation/windows/)
 
 Local script validation passed the real Neo4j suite in80.80seconds on the loaded
-macOS host. Windows execution remains pending until its workflow succeeds.
+macOS host. The scalar suite subsequently passed on macOS ARM64 and Windows x64
+in run46933478799, at that run's source revision.
 This still does not claim native Cypher, graph visualization, Neo4j TLS or
 cooperative cancellation support.

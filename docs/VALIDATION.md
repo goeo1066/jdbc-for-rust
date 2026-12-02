@@ -22,7 +22,7 @@ integration review, not inferred from these macOS results.
 | V12 | `cargo test --test neo4j -- --ignored` | Actual Community5.26.0/full-bundle6.15.1 SQL translation: exact scalars, bind, row cap, Tables metadata, observer commit/rollback; 39.60 s |
 | V14 | `cargo test --test postgres document_values -- --ignored` | PG19 real JSON/JSONB/UUID: lexical precision, original metadata, SQL/JSON null, page/cell caps, unknown OTHER rejection/reuse passed; 7.01 s |
 | V15 | `cargo test --test sqlite sqlite_json -- --ignored` | Actual SQLite file TEXT JSON lexical value, metadata, NULL distinction, cap/reuse passed; 5.11 s |
-| V13 | `cargo test --test oracle --no-run` | Compile pass only; Oracle endpoints Pending, not executed locally |
+| V13 | `cargo test --test oracle --no-run` | Initial compile-only evidence; later Oracle endpoint and DDL runs listed below |
 | V10 | `build-worker.py --with-test-fixtures` using Temurin17 | Java17 worker and test-only driver built, pinned Gson+license verified |
 
 V07 is a short exercise, not a long-duration reliability claim. The root agent
@@ -99,7 +99,7 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R09 large cells/framing | V01/V03 | Local pass |
 | R10 result columns | ordinal/type/nullability fields | Local pass for fixtures; broad driver types pending |
 | R11 metadata | JDBC metadata cursors | PG column + SQLite table/column/PK pass; full schema/catalog matrix pending |
-| R12 cancellation | V03/V04, generation-locked control | Local pass; wider driver/version matrix pending |
+| R12 cancellation | V03/V04, generation-locked control | Named PG10–19/macOS and SQLite cases pass; other driver/OS combinations remain separate |
 | R13 deadlines | PG/SQLite cause-tracking worker timers, Rust watchdog | Local pass |
 | R14 isolation | one process/session, foreign-ID and observer tests | Local pass |
 | R15 transactions | observer tests + conservative state | Local pass; generic driver semantics unknown |
@@ -112,7 +112,7 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R22 secrets | stdin-only, stripped env, redacted Debug/errors | Canary auth test pass; full OS argv/log audit pending root review |
 | R23 packaging/license | Gson pinned artifact+full license | Worker pass; bundled JRE/native packaging platform-owned |
 | R24 Gitflow/public | dedicated feature worktree commits | Root-managed integration/publication review |
-| R25 Oracle | Oracle dialect + common bridge | Original Oracle19c/26ai endpoint suites passed in parent CI; new DDL-state suite pending |
+| R25 Oracle | Oracle dialect + common bridge | Oracle19c/26ai DML+DDL/state suites passed at ecb20fd; exact runs below |
 | R26 research preservation | V08/V09 | Original source unchanged, independent copied crate |
 | R27 option bounds | overflow/count/size/depth tests | Local pass |
 | R28 close policy | reject pending or rollback | Local pass |
@@ -121,11 +121,11 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R31 adapter separation | URL dialect + additive helper | Implemented/local tests |
 | R32 SQLite | V04 | macOS local pass; Windows native pending |
 | R33 Oracle versions | compatibility matrix | Original named Oracle endpoint suites passed; additional types/features remain unverified |
-| R34 PG10..latest | version-specific matrix | PG19 local pass; other majors pending |
+| R34 PG10..latest | final0bf1846 matrix, POSTGRES-VERSIONS | All ten named macOS patch versions pass with42.7.15; other OS/patches separate |
 | R35 NoSQL/Graph JDBC | Generic connection path + V12 | Neo4j scalar SQL translation pass; other drivers experimental |
 | R36 Neo4j evidence | V12 | Named macOS/Windows scalar suite passed; TLS/cancel/deadline pending |
 | R37 native Cypher | Guard unchanged | Deferred separate grammar/API approval; no unsafe SQL bypass |
-| R38 Oracle endpoints | V13 + opt-in test | Original suites passed on19c/26ai; new DDL-state suite pending |
+| R38 Oracle endpoints | V13 + opt-in test | Original and DDL/state suites passed on19c/26ai at ecb20fd |
 | R39 document scalars | V14/V15 | Explicit text representation with original metadata; no numeric JSON reparsing |
 
 ## Review findings and fixes
@@ -186,7 +186,7 @@ claims supportsTransactions=true stays Unknown. A metadata SQL exception preserv
 blocking call produces Timeout/Broken/Unknown/outcome_known=false.
 
 Oracle AST DML-versus-DDL classification unit test passed. The new Oracle DDL
-observer test compiles but requires parent actual-server CI: successfulDDL and
+observer test passed parent ecb20fd actual-server CI: successfulDDL and
 failedDDL attempt can commit earlier DML, so state becomes Unknown while the
 connection may remain Ready. No local Oracle endpoint PASS is inferred.
 
@@ -194,7 +194,7 @@ Parent endpoint evidence: Oracle19c ADB TCPS run46933377361 and Oracle26ai Free
 run46932330831 used ojdbc17 23.26.4.0.0/Java17/Linux client and passed the original
 scalar/metadata/DML observer suite. Neo4j native macOS/Windows run46933478799
 passed its scalar SQL translation suite. These are distinct from the newly added
-OracleDDL/state test; that new test awaits both Oracle reruns. GUI, all Oracle
+OracleDDL/state test, which subsequently passed at ecb20fd in both Oracle reruns. GUI, all Oracle
 types and TCPS on26 remain separate evidence. See COMPATIBILITY links.
 
 F03/F06/F07 correction regression: PG7tests passed63.84s, SQLite4tests
@@ -205,3 +205,20 @@ returns Broken/Unknown with outcome_known=false and reaps the worker. The native
 fault suite now includes missing/malformed error bodies and invalid ok type, all
 requiring Broken and actual process exit. Default8unit+5native+1doctest and
 clippy passed. No production public signature change was needed.
+
+## Final-candidate PostgreSQL matrix and evidence reconciliation
+
+[POSTGRES-VERSIONS.md](POSTGRES-VERSIONS.md) records ten actual installed patch
+versions10.23 through19.0 at clean tracked source0bf1846, one frozen worker and
+pgJDBC42.7.15/Temurin17.0.21.1+2/macOS27.0.1ARM64. All ten ran7PostgreSQL+1TLS
+tests:80executed tests,0failures. Data/credentials/certificate keys remained in
+private disposable clusters. These results supersede “PG10–18 planned” status;
+they do not expand type coverage or establish other platform/patch combinations.
+
+OracleDDL/state testing is now complete at parent sourceecb20fd in runs
+46933801148(19cTCPS PKCS12+PEM) and46933801167(26aiFree). Earlier pending statements
+are historical snapshots. Final0bf1846 Windows/native PG/SQLite/packaging evidence
+is separate: run46934195266 remained under Windows launcher investigation at
+this recording, so native/package rows are not silently promoted. Multi-hour
+soak, broad metadata escaping, all vendor types, Oracle26TCPS and GraphTLS remain
+separate evidence requirements. A design goal or workflow file is not a PASS.
