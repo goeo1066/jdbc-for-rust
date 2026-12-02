@@ -12,9 +12,17 @@ fn connect_overrides(overrides: BTreeMap<String, String>) -> Result<Session> {
     connect_at(env::var("JDBC_TEST_ORACLE_URL").unwrap(), overrides)
 }
 fn connect_at(url: String, overrides: BTreeMap<String, String>) -> Result<Session> {
+    connect_with_budget(url, overrides, Duration::from_secs(60))
+}
+fn connect_with_budget(
+    url: String,
+    overrides: BTreeMap<String, String>,
+    request_timeout: Duration,
+) -> Result<Session> {
     let runtime = RuntimeConfig {
         java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
         worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+        request_timeout,
         ..RuntimeConfig::default()
     };
     let driver = DriverConfig {
@@ -346,24 +354,33 @@ fn oracle_cancel_and_reuse() {
         std::thread::sleep(Duration::from_millis(700));
         cancel.cancel().unwrap()
     });
-    let error = s
-        .execute(
-            "SELECT JDBC_TEST_SLEEP(8) FROM dual",
-            &[],
-            ExecuteOptions {
-                query_timeout: Duration::from_secs(20),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-    assert_eq!(handle.join().unwrap().status, CancelStatus::Requested);
-    eprintln!(
-        "oracle explicit cancel: kind={:?} state={:?} vendor={:?}",
-        error.kind, error.sql_state, error.vendor_code
+    let started = std::time::Instant::now();
+    let outcome = s.execute(
+        "SELECT JDBC_TEST_SLEEP(8) FROM dual",
+        &[],
+        ExecuteOptions {
+            query_timeout: Duration::from_secs(20),
+            ..Default::default()
+        },
     );
-    assert_eq!(error.kind, ErrorKind::Cancelled);
-    assert_eq!(error.vendor_code, Some(1013));
-    assert!(error.sql_state.is_some());
+    assert_eq!(handle.join().unwrap().status, CancelStatus::Requested);
+    if env::var("JDBC_TEST_ORACLE_SLEEP_COOPERATIVE").as_deref() == Ok("false") {
+        //19c ADB TCPS has demonstrated successful completion despite a cancel request.
+        assert!(
+            matches!(outcome.unwrap(), QueryResult::Rows { page, .. } if page.rows == vec![vec![Value::Decimal("1".into())]])
+        );
+        assert!(started.elapsed() >= Duration::from_secs(6));
+        eprintln!("oracle sleep cancel: requested but completed; cooperative=false");
+    } else {
+        let error = outcome.unwrap_err();
+        eprintln!(
+            "oracle explicit cancel: kind={:?} state={:?} vendor={:?}",
+            error.kind, error.sql_state, error.vendor_code
+        );
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert_eq!(error.vendor_code, Some(1013));
+        assert!(error.sql_state.is_some());
+    }
     assert_eq!(s.state().connection, ConnectionState::Ready);
     assert_eq!(
         rows(&mut s, "SELECT 1 FROM dual")[0][0],
@@ -376,28 +393,75 @@ fn oracle_cancel_and_reuse() {
 #[ignore = "requires fixture JDBC_TEST_SLEEP function"]
 fn oracle_timeout_and_reuse() {
     let mut s = connect();
-    let error = s
-        .execute(
-            "SELECT JDBC_TEST_SLEEP(8) FROM dual",
-            &[],
-            ExecuteOptions {
-                query_timeout: Duration::from_secs(1),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-    eprintln!(
-        "oracle query timeout: kind={:?} state={:?} vendor={:?}",
-        error.kind, error.sql_state, error.vendor_code
+    let mut observer = connect();
+    let table = format!(
+        "JDBC_Q_{:x}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     );
-    assert_eq!(error.kind, ErrorKind::Timeout);
-    assert!(error.sql_state.is_some());
-    assert_eq!(s.state().connection, ConnectionState::Ready);
-    assert_eq!(
-        rows(&mut s, "SELECT 1 FROM dual")[0][0],
-        Value::Decimal("1".into())
+    update(
+        &mut observer,
+        &format!("CREATE TABLE {table} (ID NUMBER(10))"),
     );
-    s.close(ClosePolicy::RollbackPending).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.set_auto_commit(false).unwrap();
+        update(&mut s, &format!("INSERT INTO {table} VALUES(1)"));
+        let started = std::time::Instant::now();
+        let error = s
+            .execute(
+                "SELECT JDBC_TEST_SLEEP(8) FROM dual",
+                &[],
+                ExecuteOptions {
+                    query_timeout: Duration::from_secs(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(6));
+        assert_eq!(error.kind, ErrorKind::Timeout);
+        eprintln!(
+            "oracle query timeout: kind={:?} state={:?} vendor={:?} connection={:?}",
+            error.kind,
+            error.sql_state,
+            error.vendor_code,
+            s.state().connection
+        );
+        if env::var("JDBC_TEST_ORACLE_SLEEP_COOPERATIVE").as_deref() == Ok("false") {
+            assert_eq!(s.state().connection, ConnectionState::Broken);
+            assert_eq!(s.state().transaction, TransactionState::Unknown);
+            assert!(!error.outcome_known);
+            assert!(error.sql_state.is_none());
+            let mut fresh = connect();
+            assert_eq!(
+                rows(&mut fresh, "SELECT 1 FROM dual")[0][0],
+                Value::Decimal("1".into())
+            );
+            fresh.close(ClosePolicy::RollbackPending).unwrap();
+        } else {
+            assert_eq!(s.state().connection, ConnectionState::Ready);
+            assert_eq!(s.state().transaction, TransactionState::ManualFailed);
+            assert_eq!(error.vendor_code, Some(1013));
+            assert!(error.sql_state.is_some());
+            s.rollback().unwrap();
+            assert_eq!(
+                rows(&mut s, "SELECT 1 FROM dual")[0][0],
+                Value::Decimal("1".into())
+            );
+        }
+        // This proves no committed visibility, not that an unknown transaction was rolled back.
+        assert_eq!(
+            rows(&mut observer, &format!("SELECT count(*) FROM {table}"))[0][0],
+            Value::Decimal("0".into())
+        );
+    }));
+    let _ = s.close(ClosePolicy::RollbackPending);
+    update(&mut observer, &format!("DROP TABLE {table} PURGE"));
+    observer.close(ClosePolicy::RollbackPending).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
 }
 
 #[test]
@@ -479,4 +543,62 @@ fn oracle_tcps_negative_trust_and_identity_are_rejected_and_redacted() {
         Value::Decimal("1".into())
     );
     s.close(ClosePolicy::RollbackPending).unwrap();
+}
+
+const ORACLE_CPU_SQL: &str = "SELECT SUM(SQRT(a.n + b.n)) FROM (SELECT LEVEL n FROM dual CONNECT BY LEVEL <= 50000) a CROSS JOIN (SELECT LEVEL n FROM dual CONNECT BY LEVEL <= 50000) b";
+
+#[test]
+fn oracle_cpu_fixture_is_a_single_read_statement() {
+    validate_statement(ORACLE_CPU_SQL, SqlDialect::Oracle).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated Oracle fixture; CPU work is bounded by a five-second supervisor"]
+fn oracle_cpu_cancellation_control() {
+    let mut s = connect_with_budget(
+        env::var("JDBC_TEST_ORACLE_URL").unwrap(),
+        BTreeMap::new(),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let cancel = s.cancellation_handle();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        cancel.cancel().unwrap()
+    });
+    let error = s
+        .execute(
+            ORACLE_CPU_SQL,
+            &[],
+            ExecuteOptions {
+                query_timeout: Duration::ZERO,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(handle.join().unwrap().status, CancelStatus::Requested);
+    eprintln!(
+        "oracle CPU cancel control: kind={:?} SQLState={:?} vendor={:?} connection={:?}",
+        error.kind,
+        error.sql_state,
+        error.vendor_code,
+        s.state().connection
+    );
+    match error.kind {
+        ErrorKind::Cancelled => {
+            assert_eq!(error.vendor_code, Some(1013));
+            assert_eq!(s.state().connection, ConnectionState::Ready);
+            assert_eq!(
+                rows(&mut s, "SELECT 1 FROM dual")[0][0],
+                Value::Decimal("1".into())
+            );
+        }
+        ErrorKind::Timeout => {
+            assert_eq!(s.state().connection, ConnectionState::Broken);
+            assert_eq!(s.state().transaction, TransactionState::Unknown);
+            assert!(!error.outcome_known);
+        }
+        _ => panic!("unexpected CPU control result: {:?}", error.kind),
+    }
+    let _ = s.close(ClosePolicy::RollbackPending);
 }

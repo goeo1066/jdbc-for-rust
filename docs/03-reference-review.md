@@ -180,3 +180,5 @@ endpoint-profile experiment, not a global product default or a promise of succes
 [OracleConnection network properties](https://docs.oracle.com/en/database/oracle/oracle-database/26/jajdb/oracle/jdbc/OracleConnection.html).
 Cancellation, timeout and forced-close checks are independent tests so a failure
 in one cannot hide evidence for the other two.
+
+The19c sleep fixture remained non-interruptible with both default and in-band cancellation, although26ai interrupted it. Treating every successful cancel request as confirmed cancellation would contradict the measured behavior. Keep requested-versus-completed distinction, test an independent bounded CPU SELECT, and bound query deadlines with the supervisor rather than silently treating a late driver success as timely completion. Recheck the phase1 outcome/observer requirements and phase2 zero/default/grace/race rules in both vendor suites.

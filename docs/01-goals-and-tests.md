@@ -176,3 +176,5 @@ query timeout and forced-close uncertainty. On19c TCPS reject an unrelated trust
 anchor and incorrect certificate identity, preserve SQLState/vendor evidence and
 mask credential values. Existing exact-decimal, NULL, timestamp, observer/DML/DDL
 and PEM-positive tests remain required. No capability is upgraded before evidence.
+
+Oracle acceptance now distinguishes cooperative interruption from forced supervisor recovery. Verify a query deadline plus2second cancellation grace, no extension of request_timeout, zero/default limits, bounded arithmetic and boundary races. Forced recovery must be Broken/Unknown, retain uncommitted-write uncertainty, never replay writes, and allow a fresh session plus independent observer verification.

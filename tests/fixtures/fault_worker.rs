@@ -90,7 +90,11 @@ fn main() {
     let id = read_id();
     fs::write(config.with_extension("request"), b"received").unwrap();
     match mode.as_str() {
-        "execute_hang" | "force_close" => hang(),
+        "execute_hang" | "force_close" | "oracle_execute_hang" => hang(),
+        "oracle_late_reply" => {
+            thread::sleep(Duration::from_millis(2200));
+            response(&id, r#"{"kind":"update","affected":1}"#);
+        },
         "oversize" => {
             io::stdout().write_all(&100000000u32.to_be_bytes()).unwrap();
             io::stdout().flush().unwrap();
@@ -110,12 +114,13 @@ fn main() {
             &id,
             r#"{"kind":"rows","result_id":"1","columns":[],"page":{"rows":[[{"type":"i32","value":1}]],"has_more":false,"limit_reached":false,"rows_read":1}}"#,
         ),
-        mode if mode.starts_with("bad_fetch") => {
+        mode if mode.starts_with("bad_fetch") || mode == "oracle_fetch_hang" => {
             response(
                 &id,
                 r#"{"kind":"rows","result_id":"1","columns":[{"ordinal":1,"name":"value","label":"value","jdbc_type":4,"type_name":"int4","nullable":false,"precision":10,"scale":0}],"page":{"rows":[[{"type":"i32","value":1}]],"has_more":true,"limit_reached":false,"rows_read":1}}"#,
             );
             let id = read_id();
+            if mode == "oracle_fetch_hang" { hang(); return; }
             let rows = match mode {
                 "bad_fetch_width" => "[[]]",
                 "bad_fetch_count" => r#"[[{"type":"i32","value":2}],[{"type":"i32","value":3}]]"#,

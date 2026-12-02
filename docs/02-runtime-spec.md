@@ -278,3 +278,5 @@ while SQLState/vendor codes survive. Bytes bound explicitly as BLOB use setBlob
 with their exact length on Oracle; RAW remains the ordinary VARBINARY binding.
 A supplied nonzero BLOB length must equal the actual bytes. These changes follow
 actual failures in run46938925894 and require both Oracle version reruns.
+
+For Oracle execute and each fetch request, the supervisor budget is min(runtime.request_timeout, query_timeout+2seconds), using saturating addition. query_timeout=0 disables the query-specific deadline but never disables request_timeout. Omitted options use the existing30second query default; no public API default changes. Metadata initial requests retain their existing stricter budget. Other dialects retain their existing request semantics. A response received before the receiver deadline can win; after watchdog expiry the worker is reaped and state remains Broken/Unknown even if a late reply races with teardown. No execution is automatically replayed. User cancel remains cooperative and force_close remains a separate explicit operation.

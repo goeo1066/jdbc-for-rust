@@ -91,13 +91,16 @@ impl Fixture {
         Self { dir, script }
     }
     fn connect(&self) -> Result<Session> {
+        let mode = fs::read_to_string(&self.script).unwrap();
         Session::connect(
             RuntimeConfig {
                 java_path: fixture_binary().clone(),
                 worker_jar: self.script.clone(),
                 startup_timeout: Duration::from_secs(1),
-                request_timeout: if fs::read_to_string(&self.script).unwrap() == "force_close" {
+                request_timeout: if mode == "force_close" {
                     Duration::from_secs(10)
+                } else if mode.starts_with("oracle_") {
+                    Duration::from_secs(5)
                 } else {
                     Duration::from_millis(200)
                 },
@@ -109,7 +112,12 @@ impl Fixture {
                 class_name: "Fixture".into(),
             },
             ConnectOptions {
-                url: "jdbc:postgresql://fixture/test".into(),
+                url: if mode.starts_with("oracle_") {
+                    "jdbc:oracle:thin:@fixture/test"
+                } else {
+                    "jdbc:postgresql://fixture/test"
+                }
+                .into(),
                 properties: BTreeMap::new(),
                 connect_timeout: Duration::from_secs(1),
             },
@@ -302,4 +310,41 @@ fn failed_connect_reports_reaped_state_with_original_sql_error() {
     assert_eq!(error.session_state.connection, ConnectionState::Broken);
     assert_eq!(error.session_state.transaction, TransactionState::Unknown);
     fixture.assert_reaped();
+}
+
+#[test]
+fn oracle_execute_fetch_and_late_reply_obey_query_grace() {
+    for mode in [
+        "oracle_execute_hang",
+        "oracle_fetch_hang",
+        "oracle_late_reply",
+    ] {
+        let fixture = Fixture::new(mode);
+        let mut s = fixture.connect().unwrap();
+        let started = Instant::now();
+        let result = s.execute(
+            "SELECT 1 FROM dual",
+            &[],
+            ExecuteOptions {
+                query_timeout: Duration::from_millis(1),
+                page_rows: 1,
+                ..Default::default()
+            },
+        );
+        let error = if mode == "oracle_fetch_hang" {
+            let QueryResult::Rows { result_id, .. } = result.unwrap() else {
+                panic!("rows expected")
+            };
+            s.fetch(result_id, 1).unwrap_err()
+        } else {
+            result.unwrap_err()
+        };
+        assert_eq!(error.kind, ErrorKind::Timeout);
+        assert!(started.elapsed() >= Duration::from_millis(1800));
+        assert!(started.elapsed() < Duration::from_millis(4500));
+        assert_eq!(s.state().connection, ConnectionState::Broken);
+        assert_eq!(s.state().transaction, TransactionState::Unknown);
+        assert!(!error.outcome_known);
+        fixture.assert_reaped();
+    }
 }

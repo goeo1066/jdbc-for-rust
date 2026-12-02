@@ -85,9 +85,9 @@ exit
             port=sp.check_output(["docker","port",name,"1522/tcp"],text=True).strip().rsplit(":",1)[1]
             env.update(JDBC_TEST_ORACLE_JAR=str(jar),JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@tcps://localhost:{port}/{service[1]}",JDBC_TEST_ORACLE_USER="JDBC_MATRIX",JDBC_TEST_ORACLE_PASSWORD=app_password,JDBC_TEST_ORACLE_TRUSTSTORE=str(tmp/"test.p12"),JDBC_TEST_JAVA=str(java/"java"),JDBC_TEST_WORKER=str(ROOT/"target/worker/jdbc-worker.jar"))
             if dn:env["JDBC_TEST_ORACLE_SERVER_DN"]=dn[1]
-            # This fixture checks in-band breaks explicitly: the default OOB
-            # cancellation was ineffective through this19c TCPS endpoint.
-            env["JDBC_TEST_ORACLE_DISABLE_OOB"] = "true"
+            # In-band did not fix this endpoint. Keep the driver's default and record
+            # the observed sleep behavior rather than claiming cancellation succeeded.
+            env["JDBC_TEST_ORACLE_SLEEP_COOPERATIVE"] = "false"
             sp.run(["cargo","test","--locked","--test","oracle","--","--ignored","--test-threads=1","--nocapture"],env=env,cwd=ROOT,check=True,timeout=600)
             # Exercise the same PEM-only profile supported by the desktop app.
             shutil.copyfile(tmp/"ca.crt",tmp/"trust.pem")
