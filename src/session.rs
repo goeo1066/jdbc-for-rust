@@ -221,17 +221,33 @@ impl Shared {
             .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
             .ok();
         let response = response?;
-        if response.get("ok").and_then(Json::as_bool) != Some(true) {
-            let wire = response.get("error").ok_or_else(|| {
-                self.failure(
+        let ok = match response.get("ok").and_then(Json::as_bool) {
+            Some(value) => value,
+            None => {
+                let _ = self.force_close();
+                return Err(self.failure(
                     ErrorKind::Protocol,
-                    "worker error response missing error",
+                    "invalid worker response status",
                     false,
-                )
-            })?;
-            let mut error: Error = serde_json::from_value(wire.clone()).map_err(|_| {
-                self.failure(ErrorKind::Protocol, "invalid worker error schema", false)
-            })?;
+                ));
+            }
+        };
+        if !ok {
+            let decoded = response
+                .get("error")
+                .cloned()
+                .and_then(|wire| serde_json::from_value::<Error>(wire).ok());
+            let mut error = match decoded {
+                Some(error) => error,
+                None => {
+                    let _ = self.force_close();
+                    return Err(self.failure(
+                        ErrorKind::Protocol,
+                        "invalid worker error schema",
+                        false,
+                    ));
+                }
+            };
             error.message = self.redact(&error.message);
             error.operation_id = Some(key);
             error.session_state = *self.state.lock().unwrap();
@@ -255,6 +271,7 @@ pub struct Session {
     shared: Arc<Shared>,
     generation: u64,
     capabilities: Capabilities,
+    streaming_eligible: bool,
     active_result: Option<ActiveResult>,
     max_frame: usize,
     dialect: SqlDialect,
@@ -364,12 +381,16 @@ impl Session {
             } else {
                 runtime.java_path.clone()
             };
-            if worker_jar.encode_utf16().count() >= 260
-                || path.as_os_str().encode_wide().count() >= 260
-            {
+            if worker_jar.encode_utf16().count() >= 260 {
                 return Err(Error::new(
                     ErrorKind::InvalidArgument,
-                    "Windows Java executable and worker JAR paths must be shorter than 260 UTF-16 units; install the runtime in a shorter location",
+                    "Windows worker JAR path must be shorter than 260 UTF-16 units; move the application and its worker folder to a shorter location such as C:\\Apps\\DBWorkbench",
+                ));
+            }
+            if path.as_os_str().encode_wide().count() >= 260 {
+                return Err(Error::new(
+                    ErrorKind::InvalidArgument,
+                    "Windows Java executable path must be shorter than 260 UTF-16 units; move the bundled runtime to a shorter location such as C:\\Apps\\DBWorkbench\\runtime",
                 ));
             }
             path
@@ -538,6 +559,7 @@ impl Session {
             shared,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             capabilities: Capabilities::default(),
+            streaming_eligible: false,
             active_result: None,
             max_frame: runtime.max_frame_bytes,
             dialect,
@@ -552,6 +574,10 @@ impl Session {
                         false,
                     )
                 })?;
+        session.streaming_eligible = response
+            .get("streaming_eligible")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         Ok(session)
     }
     fn options(&self, options: &ExecuteOptions) -> Result<Json> {
@@ -611,10 +637,11 @@ impl Session {
                 true,
             )
         })?;
-        validate_statement(sql, self.dialect).map_err(|mut error| {
-            error.session_state = self.state();
-            error
-        })?;
+        let implicit_commit_possible =
+            validate_effect(sql, self.dialect).map_err(|mut error| {
+                error.session_state = self.state();
+                error
+            })?;
         if self.active_result.is_some() {
             return Err(self.shared.failure(
                 ErrorKind::Busy,
@@ -632,6 +659,7 @@ impl Session {
             }
         }
         let mut body = self.options(&options)?;
+        body["implicit_commit_possible"] = json!(implicit_commit_possible);
         body["sql"] = json!(sql);
         body["parameters"] = serde_json::to_value(parameters).map_err(|_| {
             self.shared
@@ -806,7 +834,14 @@ impl Session {
         }
         let mut body = self.options(&options)?;
         body["request"] = serde_json::to_value(request).unwrap();
-        let response = self.shared.request("metadata", body, self.shared.timeout)?;
+        // Metadata may block before a driver exposes its Statement. A requested budget
+        // is therefore a supervisor deadline, with forced close and unknown outcome.
+        let timeout = if options.query_timeout.is_zero() {
+            self.shared.timeout
+        } else {
+            self.shared.timeout.min(options.query_timeout)
+        };
+        let response = self.shared.request("metadata", body, timeout)?;
         self.query_result(response, &options)
     }
     fn transaction(&mut self, op: &str, body: Json) -> Result<()> {
@@ -821,7 +856,13 @@ impl Session {
         Ok(())
     }
     pub fn set_auto_commit(&mut self, enabled: bool) -> Result<()> {
-        self.transaction("set_auto_commit", json!({"enabled":enabled}))
+        self.transaction("set_auto_commit", json!({"enabled":enabled}))?;
+        self.capabilities.streaming = if !enabled && self.streaming_eligible {
+            Support::Supported
+        } else {
+            Support::Unknown
+        };
+        Ok(())
     }
     pub fn commit(&mut self) -> Result<()> {
         self.transaction("commit", json!({}))
@@ -850,7 +891,12 @@ impl Session {
         if self.state().connection == ConnectionState::Broken {
             return self.shared.force_close();
         }
-        self.shared.request("close",json!({"policy":match policy{ClosePolicy::RollbackPending=>"rollback_pending",ClosePolicy::RejectIfPending=>"reject_if_pending"}}),self.shared.shutdown_timeout)?;
+        if let Err(mut error)=self.shared.request("close",json!({"policy":match policy{ClosePolicy::RollbackPending=>"rollback_pending",ClosePolicy::RejectIfPending=>"reject_if_pending"}}),self.shared.shutdown_timeout) {
+            if self.state().connection==ConnectionState::Broken {
+                let _=self.shared.force_close();error.session_state=self.state();
+            }
+            return Err(error);
+        }
         self.active_result = None;
         self.shared.force_close()
     }
@@ -934,6 +980,9 @@ pub fn validate_single_statement(sql: &str) -> Result<()> {
     validate_statement(sql, SqlDialect::PostgreSql)
 }
 pub fn validate_statement(sql: &str, selected: SqlDialect) -> Result<()> {
+    validate_effect(sql, selected).map(|_| ())
+}
+fn validate_effect(sql: &str, selected: SqlDialect) -> Result<bool> {
     use sqlparser::ast::Statement;
     if sql.len() > 8 * 1024 * 1024 {
         return Err(Error::new(
@@ -999,7 +1048,15 @@ pub fn validate_statement(sql: &str, selected: SqlDialect) -> Result<()> {
             "use transaction APIs; CALL and COPY are not supported",
         ));
     }
-    Ok(())
+    Ok(selected == SqlDialect::Oracle
+        && !matches!(
+            &statements[0],
+            Statement::Query(_)
+                | Statement::Insert(_)
+                | Statement::Update { .. }
+                | Statement::Delete(_)
+                | Statement::Merge { .. }
+        ))
 }
 #[cfg(test)]
 mod tests {
@@ -1022,6 +1079,21 @@ mod tests {
         assert!(java_windows_path(r"\\?\C:\folder.\driver.jar").is_err());
         let long = format!(r"\\?\C:\{}\driver.jar", "long-folder\\".repeat(30));
         assert!(java_windows_path(&long).unwrap().len() > 260);
+    }
+    #[test]
+    fn oracle_ast_effect_distinguishes_dml_from_uncertain_boundaries() {
+        for sql in [
+            "SELECT 1 FROM dual",
+            "INSERT INTO t VALUES(1)",
+            "UPDATE t SET x=1",
+            "DELETE FROM t",
+        ] {
+            assert!(!validate_effect(sql, SqlDialect::Oracle).unwrap());
+        }
+        for sql in ["CREATE TABLE t(x INT)", "DROP TABLE t", "TRUNCATE TABLE t"] {
+            assert!(validate_effect(sql, SqlDialect::Oracle).unwrap());
+            assert!(!validate_effect(sql, SqlDialect::PostgreSql).unwrap());
+        }
     }
     #[test]
     fn sql_boundary() {

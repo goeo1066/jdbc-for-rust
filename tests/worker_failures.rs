@@ -146,6 +146,9 @@ fn malformed_or_hung_worker_never_leaves_usable_session() {
         "duplicate",
         "wrong_id",
         "bad_page",
+        "missing_error",
+        "malformed_error",
+        "bad_status",
     ] {
         let fixture = Fixture::new(mode);
         let mut session = fixture.connect().unwrap();

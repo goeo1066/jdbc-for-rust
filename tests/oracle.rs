@@ -35,6 +35,10 @@ fn connect() -> Session {
             properties.insert("oracle.net.ssl_server_cert_dn".into(), dn);
         }
     }
+    if let Ok(pem_uri) = env::var("JDBC_TEST_ORACLE_PEM") {
+        properties.insert("oracle.net.wallet_location".into(), pem_uri);
+        properties.insert("oracle.net.ssl_server_dn_match".into(), "true".into());
+    }
     Session::connect(
         runtime,
         driver,
@@ -124,6 +128,74 @@ fn oracle_exact_types_metadata_and_observer_transactions() {
     let _ = a.rollback();
     let _ = a.close(ClosePolicy::RollbackPending);
     update(&mut b, &format!("DROP TABLE {table} PURGE"));
+    b.close(ClosePolicy::RollbackPending).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+#[ignore = "requires actual Oracle endpoint and disposable CREATE TABLE privilege"]
+fn oracle_ddl_commit_boundaries_remain_unknown_until_explicit_resolution() {
+    let mut a = connect();
+    let mut b = connect();
+    let stem = format!(
+        "JDBC_D_{:x}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let second = format!("{stem}X");
+    update(&mut a, &format!("CREATE TABLE {stem} (ID NUMBER(10))"));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        a.set_auto_commit(false).unwrap();
+        update(&mut a, &format!("INSERT INTO {stem} VALUES(1)"));
+        assert_eq!(a.state().transaction, TransactionState::ManualActive);
+        assert_eq!(
+            rows(&mut b, &format!("SELECT count(*) FROM {stem}"))[0][0],
+            Value::Decimal("0".into())
+        );
+        update(&mut a, &format!("CREATE TABLE {second} (ID NUMBER(10))"));
+        assert_eq!(a.state().transaction, TransactionState::Unknown);
+        assert!(a.set_auto_commit(true).is_err());
+        assert!(a.close(ClosePolicy::RejectIfPending).is_err());
+        assert_eq!(
+            rows(&mut b, &format!("SELECT count(*) FROM {stem}"))[0][0],
+            Value::Decimal("1".into())
+        );
+        a.rollback().unwrap();
+        assert_eq!(a.state().transaction, TransactionState::ManualIdle);
+        assert_eq!(
+            rows(&mut b, &format!("SELECT count(*) FROM {stem}"))[0][0],
+            Value::Decimal("1".into())
+        );
+        update(&mut a, &format!("INSERT INTO {stem} VALUES(2)"));
+        let error = a
+            .execute(
+                &format!("CREATE TABLE {second} (ID NUMBER(10))"),
+                &[],
+                ExecuteOptions::default(),
+            )
+            .unwrap_err();
+        assert_eq!(a.state().connection, ConnectionState::Ready);
+        assert_eq!(a.state().transaction, TransactionState::Unknown);
+        assert!(!error.outcome_known);
+        assert!(error.vendor_code.is_some());
+        assert_eq!(
+            rows(&mut b, &format!("SELECT count(*) FROM {stem}"))[0][0],
+            Value::Decimal("2".into())
+        );
+        a.rollback().unwrap();
+    }));
+    let _ = a.rollback();
+    let _ = a.close(ClosePolicy::RollbackPending);
+    let _ = b.execute(
+        &format!("DROP TABLE {second} PURGE"),
+        &[],
+        ExecuteOptions::default(),
+    );
+    update(&mut b, &format!("DROP TABLE {stem} PURGE"));
     b.close(ClosePolicy::RollbackPending).unwrap();
     if let Err(error) = result {
         std::panic::resume_unwind(error);

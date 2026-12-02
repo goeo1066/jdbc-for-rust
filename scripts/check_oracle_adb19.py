@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess as sp
 import tempfile
 import time
@@ -57,6 +58,11 @@ def main():
             env.update(JDBC_TEST_ORACLE_JAR=str(jar),JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@tcps://localhost:{port}/{service[1]}",JDBC_TEST_ORACLE_USER="ADMIN",JDBC_TEST_ORACLE_PASSWORD=env["ADMIN_PASSWORD"],JDBC_TEST_ORACLE_TRUSTSTORE=str(tmp/"test.p12"),JDBC_TEST_JAVA=str(java/"java"),JDBC_TEST_WORKER=str(ROOT/"target/worker/jdbc-worker.jar"))
             if dn:env["JDBC_TEST_ORACLE_SERVER_DN"]=dn[1]
             sp.run(["cargo","test","--locked","--test","oracle","--","--ignored","--test-threads=1"],env=env,cwd=ROOT,check=True,timeout=600)
+            # Exercise the same PEM-only profile supported by the desktop app.
+            shutil.copyfile(tmp/"ca.crt",tmp/"trust.pem")
+            env.pop("JDBC_TEST_ORACLE_TRUSTSTORE")
+            env["JDBC_TEST_ORACLE_PEM"]=(tmp/"trust.pem").as_uri()
+            sp.run(["cargo","test","--locked","--test","oracle","oracle_exact_types_metadata_and_observer_transactions","--","--ignored"],env=env,cwd=ROOT,check=True,timeout=600)
         finally:
             sp.run(["docker","rm","-f",name],check=False,stdout=sp.DEVNULL)
 

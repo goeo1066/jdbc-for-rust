@@ -338,3 +338,47 @@ fn sqlite_json_text_remains_lexical_and_bounded() {
     drop(s);
     fs::remove_file(file).unwrap();
 }
+
+#[test]
+#[ignore = "requires JDBC_TEST_SQLITE_JAR and built Java worker"]
+fn sqlite_failed_transaction_requires_explicit_rollback() {
+    let mut s = connect(Path::new(":memory:"));
+    update(&mut s, "CREATE TABLE failed_tx(id INTEGER)");
+    s.set_auto_commit(false).unwrap();
+    update(&mut s, "INSERT INTO failed_tx VALUES(1)");
+    assert!(
+        s.execute(
+            "SELECT absent FROM failed_tx",
+            &[],
+            ExecuteOptions::default()
+        )
+        .is_err()
+    );
+    assert_eq!(s.state().transaction, TransactionState::ManualFailed);
+    for sql in ["SELECT 1", "INSERT INTO failed_tx VALUES(2)"] {
+        assert_eq!(
+            s.execute(sql, &[], ExecuteOptions::default())
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidArgument
+        );
+        assert_eq!(s.state().transaction, TransactionState::ManualFailed);
+    }
+    assert!(
+        s.metadata(MetadataRequest::Catalogs, ExecuteOptions::default())
+            .is_err()
+    );
+    assert!(s.commit().is_err());
+    assert!(s.set_auto_commit(false).is_err());
+    assert!(s.set_auto_commit(true).is_err());
+    assert!(s.close(ClosePolicy::RejectIfPending).is_err());
+    assert_eq!(s.state().transaction, TransactionState::ManualFailed);
+    s.rollback().unwrap();
+    assert_eq!(s.state().transaction, TransactionState::ManualIdle);
+    assert_eq!(
+        rows(&mut s, "SELECT count(*) FROM failed_tx")[0][0],
+        Value::Int32(0)
+    );
+    s.rollback().unwrap();
+    s.close(ClosePolicy::RollbackPending).unwrap();
+}

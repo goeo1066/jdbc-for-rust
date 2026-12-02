@@ -229,3 +229,7 @@ impl Session { pub fn dialect(&self) -> SqlDialect; }
 ```
 
 `validate_single_statement(sql)`은 기존 PostgreSQL 의미를 유지한다. Session::execute는 자신의 URL에서 선택한 dialect로 내부 검증한다. `jdbc:` URL은 driver가 acceptsURL/connect로 최종 검증하며 Generic URL도 연결 시도 가능하다. Generic은 실검증 지원 선언이 아니며 generic SQL parser에 없는 query language는 명시 미지원이다. Oracle19c/26ai, PostgreSQL10..최신 전체 지원은 각 서버·JAR·OS evidence를 갖춘 후만 선언한다.
+
+## 11. 단계5 보완 (public signature 불변)
+
+Capabilities는adapter+driver의조건부기능이며version/OS실증행렬이나connectionhealth가아니다. PostgreSQL streaming은명시manual모드에서만Supported이며AutoCommit및unknownadapter에서는Unknown이다. ManualFailed는명시rollback전execute/metadata/commit/autocommittoggle로복구되지않는다. metadata의query_timeout은요청전체forcedsupervisor기한이며만료시Broken/Unknown/outcome_known=false이다. Oracle AST의DML과DDL/불확실효과를내부적으로구별한다. 후자는manual에서시도시점부터Unknown이고명시commit/rollback후에만정리한다. 성공rollback이이미발생한OracleDDLcommit을되돌렸다는주장이아니다. privateconnect응답streaming_eligible 및execute요청implicit_commit_possible는선택필드(defaultfalse)이며protocolversion/publicRuststruct는변경하지않는다.

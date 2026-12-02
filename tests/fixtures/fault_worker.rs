@@ -89,6 +89,15 @@ fn main() {
         }
         "duplicate" => send(&format!("{{\"version\":1,\"id\":\"{id}\",\"id\":\"99\"}}")),
         "wrong_id" => response("999", "{}"),
+        "missing_error" => send(&format!(
+            r#"{{"version":1,"id":"{id}","ok":false,"session_state":{{"connection":"ready","transaction":"auto_commit"}}}}"#
+        )),
+        "malformed_error" => send(&format!(
+            r#"{{"version":1,"id":"{id}","ok":false,"error":{{"kind":"not_an_error_kind"}},"session_state":{{"connection":"ready","transaction":"auto_commit"}}}}"#
+        )),
+        "bad_status" => send(&format!(
+            r#"{{"version":1,"id":"{id}","ok":"false","session_state":{{"connection":"ready","transaction":"auto_commit"}}}}"#
+        )),
         "bad_page" => response(
             &id,
             r#"{"kind":"rows","result_id":"1","columns":[],"page":{"rows":[[{"type":"i32","value":1}]],"has_more":false,"limit_reached":false,"rows_read":1}}"#,

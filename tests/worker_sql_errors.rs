@@ -59,7 +59,12 @@ fn generic_driver_can_connect_with_unknown_optional_capabilities() {
     assert_eq!(error.kind, ErrorKind::Unsupported);
     assert_eq!(error.sql_state.as_deref(), Some("0A000"));
     assert_eq!(error.vendor_code, Some(24));
-    session.close(ClosePolicy::RollbackPending).unwrap();
+    // This driver cannot report auto-commit, so an explicit rollback-on-close
+    // cannot certify transaction cleanup even though its close method succeeds.
+    let close_error = session.close(ClosePolicy::RollbackPending).unwrap_err();
+    assert!(!close_error.outcome_known);
+    assert_eq!(close_error.sql_state.as_deref(), Some("0A000"));
+    assert_eq!(session.state().connection, ConnectionState::Broken);
 }
 
 #[test]
@@ -91,4 +96,98 @@ fn overlapping_and_url_encoded_credentials_are_redacted() {
     assert!(!error.message.contains("short"));
     assert!(error.message.contains("[REDACTED]"));
     assert_eq!(error.sql_state.as_deref(), Some("28000"));
+}
+
+#[test]
+#[ignore = "build test fixture JAR with build-worker.py --with-test-fixtures"]
+fn metadata_budget_forces_unknown_outcome_and_preserves_sql_errors() {
+    let runtime = RuntimeConfig {
+        java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+        worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+        request_timeout: Duration::from_secs(20),
+        ..RuntimeConfig::default()
+    };
+    let driver = DriverConfig {
+        jars: vec![env::var("JDBC_TEST_FIXTURE_JAR").unwrap().into()],
+        class_name: "SlowMetadataDriver".into(),
+    };
+    let mut s = Session::connect(
+        runtime,
+        driver,
+        ConnectOptions {
+            url: "jdbc:slow-metadata:test".into(),
+            properties: BTreeMap::new(),
+            connect_timeout: Duration::from_secs(10),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.capabilities().transactions, Support::Unknown);
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
+    let error = s
+        .metadata(
+            MetadataRequest::Schemas {
+                catalog: None,
+                pattern: None,
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.sql_state.as_deref(), Some("42000"));
+    assert_eq!(error.vendor_code, Some(62));
+    assert_eq!(s.state().connection, ConnectionState::Ready);
+    let started = std::time::Instant::now();
+    let error = s
+        .metadata(
+            MetadataRequest::Catalogs,
+            ExecuteOptions {
+                query_timeout: Duration::from_millis(200),
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(!error.outcome_known);
+    assert_eq!(
+        s.state(),
+        SessionState {
+            connection: ConnectionState::Broken,
+            transaction: TransactionState::Unknown
+        }
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+#[ignore = "build test fixture JAR with build-worker.py --with-test-fixtures"]
+fn explicit_close_reports_rollback_failure_and_still_closes_driver() {
+    let runtime = RuntimeConfig {
+        java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+        worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+        ..RuntimeConfig::default()
+    };
+    let driver = DriverConfig {
+        jars: vec![env::var("JDBC_TEST_FIXTURE_JAR").unwrap().into()],
+        class_name: "RollbackFailDriver".into(),
+    };
+    let marker = env::temp_dir().join(format!("jdbc-close-marker-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let mut s = Session::connect(
+        runtime,
+        driver,
+        ConnectOptions {
+            url: "jdbc:rollback-fail:test".into(),
+            properties: BTreeMap::from([("marker".into(), marker.to_str().unwrap().into())]),
+            connect_timeout: Duration::from_secs(10),
+        },
+    )
+    .unwrap();
+    s.set_auto_commit(false).unwrap();
+    let error = s.close(ClosePolicy::RollbackPending).unwrap_err();
+    assert_eq!(error.sql_state.as_deref(), Some("40001"));
+    assert_eq!(error.vendor_code, Some(71));
+    assert!(!error.outcome_known);
+    assert_eq!(error.session_state.transaction, TransactionState::Unknown);
+    assert_eq!(s.state().connection, ConnectionState::Broken);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "close-attempted");
+    std::fs::remove_file(marker).unwrap();
 }
