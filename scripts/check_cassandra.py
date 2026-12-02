@@ -40,12 +40,13 @@ def main():
                 time.sleep(3)
             else:
                 raise RuntimeError("Cassandra 5.0.9 did not become ready")
-            subprocess.run([*cql, """
-                CREATE KEYSPACE workbench WITH replication =
-                    {'class': 'SimpleStrategy', 'replication_factor': 1};
-                CREATE TABLE workbench.notes (id int PRIMARY KEY, label text, amount bigint, missing text);
-                INSERT INTO workbench.notes (id, label) VALUES (1, 'fixture');
-            """], check=True, timeout=40)
+            fixture = [
+                "CREATE KEYSPACE workbench WITH replication = {'class':'SimpleStrategy','replication_factor':1}",
+                "CREATE TABLE workbench.notes (id int PRIMARY KEY, label text, amount bigint, missing text)",
+                "INSERT INTO workbench.notes (id, label) VALUES (1, 'fixture')",
+            ]
+            for statement in fixture:
+                subprocess.run([*cql, statement], check=True, timeout=40)
             port = subprocess.check_output(["docker", "port", name, "9042/tcp"], text=True).strip().rsplit(":", 1)[1]
             env = dict(os.environ,
                        JDBC_TEST_CASSANDRA_URL=f"jdbc:cassandra://127.0.0.1:{port}/workbench?localdatacenter=datacenter1",
