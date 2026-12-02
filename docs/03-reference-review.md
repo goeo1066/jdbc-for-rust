@@ -189,3 +189,5 @@ The CPU control in actual19c run46946400313 and26ai run46946400236 returned
 Cancelled/72000/vendor1013 with Ready and successful reuse. The19c sleep limitation
 therefore cannot be generalized to all19c TCPS statements or attributed solely to
 TLS transport. It remains necessary to bound uncooperative statement paths.
+
+The prior Oracle runs used full JAVA_HOME/bin/java and therefore did not prove reduced-JRE compatibility. Repeating the same tests with the product jlink module list closes that packaging gap without expanding claimed DB functionality. [Java17 jlink reference](https://docs.oracle.com/en/java/javase/17/docs/specs/man/jlink.html) explains module dependency resolution; test success rather than loading alone remains the acceptance criterion.

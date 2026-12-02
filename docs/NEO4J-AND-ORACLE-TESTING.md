@@ -139,3 +139,11 @@ test schema explicitly; absent fixture setup is a failure, not a passing skip.
 The negative test additionally requires JDBC_TEST_ORACLE_WRONG_TRUSTSTORE and
 the correct trust/password variables. Use `--skip oracle_tcps_negative` only
 for non-TCPS endpoint suites and state that TLS was not exercised.
+
+Oracle runs through the aaef793 candidate use the full JDK17 client executable.
+Those results must not be presented as reduced-product-JRE certification. The
+new fixture candidate instead uses jlink with the unchanged product module list
+for every JDBC worker, retaining the full JDK only for build/keytool tooling.
+Its success-only platform-evidence JSON records source, driver/worker hashes,
+Java version and actual modules. Reduced-JRE endpoint results are pending until
+the named workflow succeeds; see [operational scope](ORACLE-OPERATIONS.md).
