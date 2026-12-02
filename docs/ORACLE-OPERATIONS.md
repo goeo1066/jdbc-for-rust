@@ -36,9 +36,9 @@ The final profile therefore retains the driver default; it records cancellation
 as requested-but-completed and verifies the connection is still usable. It does
 not silently label this cooperative cancellation as supported. A separate CPU
 SELECT control uses a five-second supervisor cap and records whether the driver
-interrupts CPU execution or needs forced recovery. Both19c and26ai CPU controls actually returned Cancelled/72000/vendor1013 with
+interrupts CPU execution or needs forced recovery. Both 19c and 26ai CPU controls actually returned Cancelled/72000/vendor1013 with
 Ready and successful reuse at a864e9c. This distinguishes a statement-path
-limitation from a blanket claim that19c TCPS cancellation never works.
+limitation from a blanket claim that 19c TCPS cancellation never works.
 
 User cancel and force_close remain separate actions. No automatic SQL replay is
 performed after either action. Oracle cancellation/query_timeout capabilities
@@ -102,8 +102,25 @@ Verified before the final supervisor extension:
 
 The a864e9c CPU control passed on both endpoints; its full suites failed only
 a test's version-based timeout assumption and immediate locked-table cleanup.
-The aaef793 full-JDK candidate corrects those fixture assumptions and is awaiting
-its actual runs. The subsequent reduced-JRE candidate builds the same product
-module list and uploads public source/worker/driver/module evidence on success.
-Those reduced-JRE actual results are pending. A pending workflow or a local
-compilation is not reported as an actual database pass.
+The aaef793 full-JDK candidate corrected those fixture assumptions; its
+[26ai suite passed](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949284587).
+That full-JDK evidence is separate from the final reduced-runtime gates below.
+
+At frozen source `8723100cd539c7a9436965e22eca53ec4a91cf4d`, both endpoint runners
+used the unchanged product jlink module list for every JDBC worker. Full JDK17
+was used only for tooling. No additional Java module was needed:
+
+| Endpoint | Actual result | Public evidence |
+|---|---|---|
+| Oracle26ai Free23.26.4, TCP | 7/7 tests, 27.02 seconds | [Run46949964034](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949964034), [runtime evidence](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949964034/artifacts/15642418538) |
+| Oracle19c ADB, TCPS PKCS12 | 8/8 tests, 40.73 seconds | [Run46949963733](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949963733), [runtime evidence](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949963733/artifacts/15644351098) |
+| Same19c endpoint, PEM | precision/metadata/observer test passed, 2.60 seconds | Same19c run |
+
+The artifacts record source SHA, worker/driver SHA256, Java version and actual
+module list. Both final CPU controls returned Cancelled/72000/vendor1013 and
+reused the connection. Both final manual-transaction sleep deadlines required
+supervisor recovery and reported Timeout/Broken/Unknown without fabricated
+SQLState/vendor fields. Observer checks found no committed row. The 19c sleep
+cooperative-cancel limitation and the three TLS negative codes above reproduced.
+These Linux endpoint results do not certify every Oracle SQL type, native OS,
+26ai TCPS, or all network/server configurations.

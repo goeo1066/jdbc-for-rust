@@ -14,8 +14,8 @@ results, separate from the frozen42.7.15 matrix below.
 |---|---|---|---|---|---|---|---|
 | PostgreSQL10.23/11.22/12.22/13.23/14.25/15.20/16.16/17.12/18.7/19.0 / pgJDBC42.7.15 | PASS macOS named versions | PASS listed scalar/JSON/UUID set | PASS independent observer | PASS tested metadata; broader inventory pending | PASS explicit cancel, worker timer, force-close | PASS actual JDBC verify-full, wrongCA/hostname | Separate native CI; not inferred from macOS matrix |
 | SQLite 3.54.1 / Xerial 3.54.1.0 | PASS file DB | PASS i64/Text/BLOB/NULL, SQLite storage semantics | PASS observer commit/rollback | PASS tables/columns/PK | PASS CPU recursive query cancel and worker timer; race/reuse test | Not applicable to local file | Pending native evidence |
-| Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | PASS actual ADB TCPS | Pending |
-| Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | Pending TCPS | Pending |
+| Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux reduced JRE endpoint | PASS exact scalars, Unicode/RAW/small BLOB, bounded pages | PASS DML observer and DDL state suite | PASS Columns | PASS CPU cancel/reuse, hard deadline/force; sleep cooperative cancel limited | PASS PKCS12+PEM; wrong trust/DN/host rejected | Pending native Oracle endpoint |
+| Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux reduced JRE endpoint | PASS exact scalars, Unicode/RAW/small BLOB, bounded pages | PASS DML observer and DDL state suite | PASS Columns | PASS explicit cancel/reuse and hard deadline/force paths | Pending TCPS | Pending native Oracle endpoint |
 | Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | PASS scalar suite run46933478799 |
 | Other JDBC / NoSQL / GraphDB | Experimental registration/connection | Unknown | Unknown | Unknown | Unknown | Unknown | Unknown |
 
@@ -95,3 +95,14 @@ OracleDDL/state reruns passed at sourceecb20fd:
 Earlier text that called that suite pending describes pre-rerun evidence. The
 final0bf1846 native PG/SQLite run46934195266 was still under Windows launcher
 investigation when this matrix was recorded; do not convert that run to PASS.
+
+## Oracle operational gates on the product module set
+
+Source `8723100cd539c7a9436965e22eca53ec4a91cf4d`, ojdbc17 23.26.4.0.0,
+Temurin17 on Linux x86_64: [19c TCPS](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949963733)
+passed 8 PKCS12 tests and 1 PEM test; [26ai TCP](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949964034)
+passed 7 tests. Every worker used the unchanged reduced jlink module list.
+[Operational scope and artifact links](ORACLE-OPERATIONS.md) distinguish the
+actual cancel/reuse paths from requested-but-completed 19c sleep and hard
+Timeout/Broken/Unknown outcomes. Oracle capability remains Unknown; these
+observations are not unconditional cancellation guarantees.

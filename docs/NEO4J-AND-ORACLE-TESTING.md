@@ -92,8 +92,9 @@ and46933801167(26ai); see the source-specific compatibility links.
 [Oracle driver/JDK/database matrix](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/JDBC-getting-started.html)
 and [Oracle value mapping](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/accessing-and-manipulating-Oracle-data.html)
 provide driver selection guidance; Oracle's certification is separate from this
-library's endpoint evidence. TCPS on26ai, LOBs, timezone vendor codes, PL/SQL and Oracle
-cancellation require further dedicated coverage.
+library's endpoint evidence. TCPS on26ai, broad LOB families, timezone vendor codes and product PL/SQL
+execution remain unverified. Small binary BLOB and conditional cancellation
+coverage are recorded in the operational gates below.
 
 ## Dedicated native CI
 
@@ -116,7 +117,7 @@ in run46933478799, at that run's source revision.
 This still does not claim native Cypher, graph visualization, Neo4j TLS or
 cooperative cancellation support.
 
-## Additional Oracle operational gates (pending actual run)
+## Additional Oracle operational gates (actual reduced-JRE pass)
 
 The extended suite adds prepared Unicode VARCHAR2/RAW/BLOB values, bounded pages
 and fetch, text/binary cap failures with reuse, explicit cancellation versus
@@ -145,5 +146,6 @@ Those results must not be presented as reduced-product-JRE certification. The
 new fixture candidate instead uses jlink with the unchanged product module list
 for every JDBC worker, retaining the full JDK only for build/keytool tooling.
 Its success-only platform-evidence JSON records source, driver/worker hashes,
-Java version and actual modules. Reduced-JRE endpoint results are pending until
-the named workflow succeeds; see [operational scope](ORACLE-OPERATIONS.md).
+Java version and actual modules. At source8723100, the19c suite passed8 PKCS12
+tests plus1 PEM test, and26ai passed7 tests with this reduced runtime. See
+[operational scope and exact run/artifact links](ORACLE-OPERATIONS.md).

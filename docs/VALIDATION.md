@@ -226,3 +226,25 @@ separate evidence requirements. A design goal or workflow file is not a PASS.
 The cleaned-up matrix helper was separately executed against PostgreSQL19.0
 at80b162e:7JDBC+1TLS tests passed in110.75s; source/worker guards
 and stop/cleanup succeeded. The original ten-version evidence remains0bf1846.
+
+## Final Oracle operational validation (8723100)
+
+The phase1 operational goals and phase2 timeout/state contract were compared
+against phase3 Oracle caveats and the actual reduced-JRE endpoint suites:
+[19c TCPS run46949963733](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949963733)
+passed 8 PKCS12 tests plus1 PEM test;
+[26ai TCP run46949964034](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949964034)
+passed 7 tests. Frozen source8723100cd539c7a9436965e22eca53ec4a91cf4d,
+ojdbc17 23.26.4.0.0, Temurin17, Linux x86_64; unchanged product jlink modules.
+This supersedes earlier pending Oracle operational/reduced-JRE statements only.
+
+Unicode VARCHAR2, RAW/small BLOB bind, actual fetch_next and row/cell caps,
+error/reuse, CPU cancellation, cooperative-or-forced query deadline,
+forced-close uncertainty, independent transaction visibility, DDL boundaries,
+and19c trust/DN/hostname negatives passed. The observer proves absence of a
+committed write, not confirmed rollback after a forced close. 19c sleep can
+complete despite a cooperative cancel request; capabilities remain Unknown.
+No automatic retry was added. Native failure fixtures cover deadline races and
+reaping; Oracle native macOS/Windows endpoint,26ai TCPS and broad LOB/type
+certification remain separate. Full details and hashed runtime artifacts are
+linked in [ORACLE-OPERATIONS.md](ORACLE-OPERATIONS.md).
