@@ -345,12 +345,9 @@ public final class JdbcWorker {
 
   static JsonObject execute(JsonObject body, Operation operation) throws Exception {
     noCursor();
-    PreparedStatement statement =
-        connection.prepareStatement(
-            string(body, "sql"),
-            ResultSet.TYPE_FORWARD_ONLY,
-            ResultSet.CONCUR_READ_ONLY,
-            ResultSet.CLOSE_CURSORS_AT_COMMIT);
+    // JDBC defaults to a forward-only, read-only cursor. Drivers choose holdability;
+    // the session closes the cursor explicitly before any transaction boundary.
+    PreparedStatement statement = connection.prepareStatement(string(body, "sql"));
     operation.statement = statement;
     boolean retained = false;
     ScheduledFuture<?> timer = null;
