@@ -146,15 +146,22 @@ def main():
     call([mt, '-nologo', '-manifest', STATE/'utf8.manifest', f'-outputresource:{acp};#1'], capture_output=True)
     report['manifest_process_acp'] = subprocess.check_output([acp], text=True).strip()
 
-    unicode_copy = STATE / '한글 사용자 폴더 😀' / 'JDBC app with spaces'
+    unicode_copy = STATE / '한글 사용자 폴더' / 'JDBC app with spaces'
     shutil.copytree(original, unicode_copy)
-    for name, path in [('manifest_ascii', original), ('manifest_unicode', unicode_copy)]:
-        diagnostic = subprocess.run([str(path/'runtime/bin/java.exe'), '-XshowSettings:properties', '-version'], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-        report[name+'_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr[-4000:]}
+    emoji_copy = STATE / 'emoji 😀 installation' / 'JDBC app with spaces'
+    shutil.copytree(original, emoji_copy)
+    output = ROOT/'target/platform-evidence/windows-unicode-research.json'
+    def checkpoint():
+        output.write_text(json.dumps(report, indent=2)+'\n')
+    checkpoint()
+    for name, path in [('manifest_ascii', original), ('manifest_unicode', unicode_copy), ('manifest_emoji', emoji_copy)]:
+        diagnostic = subprocess.run([str(path/'runtime/bin/java.exe'), '-XshowSettings:properties', '-version'], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+        report[name+'_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr.decode('utf-8', errors='replace')[-4000:]}
         report[name] = measured(name, [path/'runtime/bin/java.exe', '-Xmx64m', '-jar', path/'worker/jdbc-worker.jar', str(MAX_FRAME)])
+        checkpoint()
     image_dir = STATE / 'jpackage-output'
     call([jdk/'bin/jpackage.exe', '--type', 'app-image', '--name', 'JdbcWorker', '--input', ROOT/'target/worker', '--main-jar', 'jdbc-worker.jar', '--main-class', 'JdbcWorker', '--runtime-image', bundle/'runtime', '--java-options', '-Xmx64m', '--win-console', '--dest', image_dir], capture_output=True)
-    image = STATE / '한글 jpackage 😀'
+    image = STATE / '한글 jpackage'
     shutil.copytree(image_dir/'JdbcWorker', image)
     diagnostic = subprocess.run([str(image/'JdbcWorker.exe'), str(MAX_FRAME)], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
     report['jpackage_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr.decode('utf-8', errors='replace')[-2000:]}
