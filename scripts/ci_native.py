@@ -150,7 +150,7 @@ def native_run(args):
             call([sys.executable, 'scripts/build-worker.py', '--with-test-fixtures'], env=env)
             # Remote Oracle/Neo4j suites require their own provisioned endpoints.
             call(['cargo', 'test', '--locked', '--lib', '--bins', '--examples'], env=env)
-            call(['cargo', 'test', '--locked', '--test', 'postgres', '--test', 'sqlite', '--test', 'tls', '--test', 'worker_failures', '--test', 'worker_sql_errors', '--', '--include-ignored'], env=env)
+            call(['cargo', 'test', '--locked', '--test', 'postgres', '--test', 'platform_paths', '--test', 'sqlite', '--test', 'tls', '--test', 'worker_failures', '--test', 'worker_sql_errors', '--', '--include-ignored'], env=env)
             call([sys.executable, 'tests/fixtures/run_expired_tls.py', '--cert', tls / 'expired.crt', '--key', tls / 'server.key'], env=env)
             call(['cargo', 'build', '--locked', '--release', '--bin', 'jdbc-smoke'], env=env, timeout=1800)
             bundle = ROOT / 'target' / 'packages' / target

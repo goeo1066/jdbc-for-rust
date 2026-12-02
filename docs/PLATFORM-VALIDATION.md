@@ -34,3 +34,22 @@ The packaging helper tests check archive traversal, ZIP symlinks, corrupted down
 6. Sign/notarize only when suitable credentials are explicitly configured; do not bypass OS trust controls.
 
 CI triggers are push, pull request, and manual invocation. No daily checks or automatic modification schedules are configured.
+
+### Windows path boundary regression
+
+Native Windows execution exposed that Rust canonical paths use a `\\?\` prefix,
+which Java NIO's `Path.of` rejects. Runtime paths now have two separate boundaries:
+`java_path` stays a native `PathBuf` for `CreateProcess`, while the worker JAR
+argument and driver JAR protocol fields use resolved Unicode Java paths. Drive
+prefixes become `C:\...`; verbatim UNC prefixes become `\\server\share\...`.
+Other device namespaces and trailing-dot/space components are explicitly rejected
+rather than silently selecting a different file. Invalid Unicode is not replaced
+lossily. Ordinary filesystem and access restrictions still apply.
+
+`tests/platform_paths.rs` performs a real TLS query with a canonical Java
+executable and worker/driver JARs under Unicode, space-containing paths longer
+than260characters. It runs explicitly in native CI. The packaged-bundle check also
+relocates the entire Java runtime under a Unicode/space path. UNC prefix mapping
+has unit coverage; an actual network SMB share is not certified by that test.
+Java17 remains responsible for converting long ordinary paths to its own native
+Windows representation; unsupported device-path forms are not advertised.

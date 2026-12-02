@@ -13,6 +13,62 @@ use std::{
     time::{Duration, Instant},
 };
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+// Java NIO rejects Rust's Windows verbatim prefix. Keep native executable paths
+// untouched for CreateProcess; normalize only paths interpreted by Java.
+fn java_file_path(path: &std::path::Path) -> Result<String> {
+    let canonical = path.canonicalize().map_err(|_| {
+        Error::new(
+            ErrorKind::InvalidArgument,
+            "Java file path cannot be resolved",
+        )
+    })?;
+    let text = canonical.to_str().ok_or_else(|| {
+        Error::new(
+            ErrorKind::InvalidArgument,
+            "Java file path must contain valid Unicode",
+        )
+    })?;
+    #[cfg(windows)]
+    {
+        java_windows_path(text)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(text.to_owned())
+    }
+}
+
+#[cfg(any(windows, test))]
+fn java_windows_path(path: &str) -> Result<String> {
+    let result = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(disk) = path.strip_prefix(r"\\?\") {
+        let bytes = disk.as_bytes();
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || bytes[2] != b'\\'
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidArgument,
+                "Java supports drive-letter and UNC paths, not Windows device namespaces",
+            ));
+        }
+        disk.to_owned()
+    } else {
+        path.to_owned()
+    };
+    // Removing verbatim semantics must not silently select a different file.
+    if result.split('\\').any(|part| part.ends_with(['.', ' '])) {
+        return Err(Error::new(
+            ErrorKind::InvalidArgument,
+            "Java paths cannot preserve trailing dots or spaces in Windows path components",
+        ));
+    }
+    Ok(result)
+}
+
 type Reply = std::result::Result<Json, Error>;
 struct Shared {
     child: Mutex<Child>,
@@ -292,12 +348,18 @@ impl Session {
                 "connection properties exceed request budget",
             )
         })?;
+        let jars: Vec<String> = driver
+            .jars
+            .iter()
+            .map(|path| java_file_path(path))
+            .collect::<Result<_>>()?;
+        let worker_jar = java_file_path(&runtime.worker_jar)?;
         let mut command = Command::new(&runtime.java_path);
         command
             .arg(format!("-Xmx{}m", runtime.max_heap_mb))
             .arg("-Djava.awt.headless=true")
             .arg("-jar")
-            .arg(&runtime.worker_jar)
+            .arg(worker_jar)
             .arg(runtime.max_frame_bytes.to_string());
         // Inherited environment may contain test or application credentials.
         command.env_clear();
@@ -451,14 +513,6 @@ impl Session {
             max_frame: runtime.max_frame_bytes,
             dialect,
         };
-        let jars: Vec<_> = driver
-            .jars
-            .iter()
-            .map(|p| p.canonicalize().map(|p| p.to_string_lossy().into_owned()))
-            .collect::<std::io::Result<_>>()
-            .map_err(|_| {
-                Error::new(ErrorKind::InvalidArgument, "driver path cannot be resolved")
-            })?;
         let response=session.shared.request("connect",json!({"driver_jars":jars,"driver_class":driver.class_name,"url":options.url,"properties":options.properties,"connect_timeout_ms":duration_ms(options.connect_timeout)?}),options.connect_timeout)?;
         session.capabilities =
             serde_json::from_value(response.get("capabilities").cloned().unwrap_or(json!({})))
@@ -921,6 +975,25 @@ pub fn validate_statement(sql: &str, selected: SqlDialect) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_java_path_boundary() {
+        assert_eq!(
+            java_windows_path(r"\\?\C:\한글 folder\driver.jar").unwrap(),
+            r"C:\한글 folder\driver.jar"
+        );
+        assert_eq!(
+            java_windows_path(r"\\?\UNC\server\share\한글 driver.jar").unwrap(),
+            r"\\server\share\한글 driver.jar"
+        );
+        assert_eq!(
+            java_windows_path(r"C:\ordinary.jar").unwrap(),
+            r"C:\ordinary.jar"
+        );
+        assert!(java_windows_path(r"\\?\Volume{device}\driver.jar").is_err());
+        assert!(java_windows_path(r"\\?\C:\folder.\driver.jar").is_err());
+        let long = format!(r"\\?\C:\{}\driver.jar", "long-folder\\".repeat(30));
+        assert!(java_windows_path(&long).unwrap().len() > 260);
+    }
     #[test]
     fn sql_boundary() {
         assert!(validate_single_statement("SELECT ';' /* ; */").is_ok());

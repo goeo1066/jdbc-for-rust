@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main, develop, 'codex/**']
-    paths: ['tests/neo4j.rs', 'scripts/ci_neo4j.py', '.github/workflows/neo4j.yml']
+    paths: ['src/**', 'worker/**', 'Cargo.toml', 'Cargo.lock', 'tests/neo4j.rs', 'scripts/build-worker.py', 'scripts/ci_neo4j.py', '.github/workflows/neo4j.yml']
   pull_request:
-    paths: ['tests/neo4j.rs', 'scripts/ci_neo4j.py', '.github/workflows/neo4j.yml']
+    paths: ['src/**', 'worker/**', 'Cargo.toml', 'Cargo.lock', 'tests/neo4j.rs', 'scripts/build-worker.py', 'scripts/ci_neo4j.py', '.github/workflows/neo4j.yml']
 permissions:
   contents: read
 concurrency:
