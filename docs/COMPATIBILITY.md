@@ -1,10 +1,10 @@
 # Compatibility matrix
 
 Recorded 2026-12-03. A driver loading successfully is not evidence that all of its
-features work. `PASS` below applies only to the named local host and actual test
-cases. Native Windows CI and additional server versions are tracked separately.
+features work. `PASS` below applies only to the named hosts, source revisions and actual test
+cases. A native baseline does not certify every database version on every OS.
 
-## Verified local combinations
+## Current verified combinations
 
 Final PostgreSQL matrix host: macOS27.0.1 ARM64, Temurin17.0.21.1+2.
 Earlier PostgreSQL bring-up used Corretto17.0.16/pgJDBC42.7.13; those are historical
@@ -12,12 +12,24 @@ results, separate from the frozen42.7.15 matrix below.
 
 | Database / driver | Connect, query, bind | Types | Tx | Metadata | Cancel/deadline | TLS | Windows x64 |
 |---|---|---|---|---|---|---|---|
-| PostgreSQL10.23/11.22/12.22/13.23/14.25/15.20/16.16/17.12/18.7/19.0 / pgJDBC42.7.15 | PASS macOS named versions | PASS listed scalar/JSON/UUID set | PASS independent observer | PASS tested metadata; broader inventory pending | PASS explicit cancel, worker timer, force-close | PASS actual JDBC verify-full, wrongCA/hostname | Separate native CI; not inferred from macOS matrix |
-| SQLite 3.54.1 / Xerial 3.54.1.0 | PASS file DB | PASS i64/Text/BLOB/NULL, SQLite storage semantics | PASS observer commit/rollback | PASS tables/columns/PK | PASS CPU recursive query cancel and worker timer; race/reuse test | Not applicable to local file | Pending native evidence |
+| PostgreSQL10.23/11.22/12.22/13.23/14.25/15.20/16.16/17.12/18.7/19.0 / pgJDBC42.7.15 | PASS macOS named versions | PASS listed scalar/JSON/UUID set | PASS independent observer | PASS tested metadata; broader inventory pending | PASS explicit cancel, worker timer, force-close | PASS actual JDBC verify-full, wrongCA/hostname | PASS native baseline [46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583); ten-version matrix remains macOS-only |
+| SQLite 3.54.1 / Xerial 3.54.1.0 | PASS file DB | PASS i64/Text/BLOB/NULL, SQLite storage semantics | PASS observer commit/rollback | PASS tables/columns/PK | PASS CPU recursive query cancel and worker timer; race/reuse test | Not applicable to local file | PASS actual native suite [46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583) |
 | Oracle19c ADB / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | PASS actual ADB TCPS | Pending |
 | Oracle26ai Free23.26.4 / ojdbc17 23.26.4.0.0 | PASS Linux client endpoint | PASS suite scalar set | PASS DML observer and DDL state suite (ecb20fd) | PASS Columns | Pending | Pending TCPS | Pending |
-| Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | PASS scalar suite run46933478799 |
+| Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | PASS scalar suite [46935225561](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225561) |
 | Other JDBC / NoSQL / GraphDB | Experimental registration/connection | Unknown | Unknown | Unknown | Unknown | Unknown | Unknown |
+
+Native PG/SQLite and release-runtime packaging passed on macOS ARM64 and Windows
+x64 at `3d1392a7cb98e174ba91c42267fedce4bdc77b9e`. Neo4j's separate native matrix
+passed at the same revision. Windows alpha Java17 requires an ASCII runtime
+installation folder; spaces, Unicode DB/JAR paths and the tested long driver
+path pass. Full Unicode runtime installation is an observed limitation, with
+separate research that does not change this support declaration.
+
+The Oracle rows intentionally retain the last integrated endpoint evidence;
+the current expanded Oracle verification is awaiting the runtime owner's final
+source/run reconciliation. Do not infer new Oracle TLS/metadata/timeout coverage
+from the PG/SQLite native matrix.
 
 PostgreSQL scalar coverage: SQL NULL, empty text, Korean/emoji, i64 min/max,
 38+ significant decimal digits/scale, boolean, date, time, timestamp,

@@ -12,3 +12,7 @@
 /local/
 /runtime/
 /drivers/
+
+# Python tooling caches
+__pycache__/
+*.py[cod]
