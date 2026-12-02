@@ -166,3 +166,36 @@ PostgreSQL JSON/JSONB/UUID 및 SQLite JSON TEXT는 text Value로 전달하되 JD
 ## 12. 단계5 교정 기준선 — 기존 R08/R11/R13/R15/R19/R28
 
 ManualFailed는 명시 rollback 전 일반execute/metadata/commit/auto-commit설정으로 해제되지 않는다. Oracle DML은 기존 수동 상태를 유지하되 AST에서 DDL/불확실 경계로 분류한 문장은 성공·실패 시도 모두 Unknown으로 남긴다. 이는 ConnectionState::Broken 강제종료와 다르며, ready 연결에서 결과를 별도관찰하고 명시commit/rollback으로 상태를 정리한다. metadata query_timeout은 JDBC 호출이 Statement를 노출하기 전부터 supervisor 기한으로 적용하고, 만료시 강제종료/Unknown outcome을 검증한다. capability는 adapter/driver의 조건부 기능이며 버전별실행PASS와 구분한다.
+
+
+## Optional wide-column compatibility
+
+Exercise a user-registered Cassandra JDBC full bundle against one disposable Apache Cassandra 5.0 node. Read a known keyspace and real server version. Verify prepared scalar values, null, exact BIGINT, a bounded page, metadata and the lack of manual transaction support. Record the client OS, JDK and versions. A passing result qualifies only this subset of CQL.
+
+Acceptance explicitly binds SQL NULL, checks a second page, distinguishes row-limit exhaustion, and verifies oversized UTF-8 text rejection followed by metadata reuse. Driver streaming is not inferred from these paging checks.
+
+## 플랫폼 alpha 범위 보정 — Windows Java17 설치 경로
+
+R02/T02의 두 native OS 실행 의무는 유지한다. 다만 실제
+[실패46934935944](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46934935944)에서
+Windows Java17 자체가 한글 runtime 설치 경로의 java.dll을 찾지 못했다.
+따라서 이 alpha는 ASCII 애플리케이션/runtime 설치 폴더(공백 허용)를
+필수 성공 gate로 삼고, 한글 runtime 경로는 독립된 예상 제약 시험에서
+`unsupported_observed_failure`로 기록한다. 이는 Unicode 설치 성공이 아니다.
+계정명, DB파일, driver JAR, 상태파일의 Unicode 이름은 변경하지 않으며
+각각 별도 실제 시험을 유지한다. 제품은 DB 연결 전에 설치 폴더만 옮기라는
+안내를 표시한다. macOS 전체 Unicode 설치 시험은 계속 필수다.
+이 예외는 alpha 한정 기획 수정이며 wide-aware launcher 설계가 후속 목표다.
+## Oracle operational acceptance extension
+
+For each actual19c/26ai fixture, verify bounded pages plus fetch, Unicode VARCHAR2,
+RAW/BLOB prepared binding, cell-limit failure and connection reuse. Exercise a
+test-schema sleep function through SELECT to distinguish explicit cancellation,
+query timeout and forced-close uncertainty. On19c TCPS reject an unrelated trust
+anchor and incorrect certificate identity, preserve SQLState/vendor evidence and
+mask credential values. Existing exact-decimal, NULL, timestamp, observer/DML/DDL
+and PEM-positive tests remain required. No capability is upgraded before evidence.
+
+Oracle acceptance now distinguishes cooperative interruption from forced supervisor recovery. Verify a query deadline plus2second cancellation grace, no extension of request_timeout, zero/default limits, bounded arithmetic and boundary races. Forced recovery must be Broken/Unknown, retain uncommitted-write uncertainty, never replay writes, and allow a fresh session plus independent observer verification.
+
+A2second grace does not promise cooperative completion on26ai: the actual manual-transaction sleep reached the supervisor first. Acceptance therefore validates either confirmed cooperative Timeout/ManualFailed with explicit rollback and same-session reuse, or forced Timeout/Broken/Unknown with a fresh session and observer. Neither is selected solely by server version.

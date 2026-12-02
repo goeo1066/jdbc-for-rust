@@ -258,3 +258,56 @@ metadata query_timeout>0은 min(query_timeout,request_timeout)의 요청전체su
 worker error envelope의 ok 타입, error 필드 및 Error schema가 잘못되면 Protocol 오류와 함께 worker를 kill/reap한다. 정상 JDBC 오류의 의미와 malformed protocol을 구분한다.
 
 PostgreSQL native JDBC timer는 사용자취소와 같은 SQLState57014를 사용하므로 worker 독립 타이머가 최초원인을 기록한 뒤 Statement.cancel을 호출한다. 이 경로에서는 중복 native timer를 끈다. 사용자 cancel이 먼저면 Cancelled, timer가 먼저면 Timeout이며 원래 SQLState/vendor code는 유지한다. SQLite도 같은 세대별 의도 보존 원칙을 사용한다. 강제 supervisor timeout은 별도로 Broken/Unknown 결과이다.
+
+
+## Cassandra JDBC profile
+
+Use the existing per-session Java 17 worker, Generic single-statement parser and the unmodified ING JDBC bundle. Configure the driver class, local data center and keyspace on connection. Verify the driver reports Cassandra before advertising any adapter-specific capabilities. Attempting to enter an unsupported transaction mode must leave the session in auto-commit. Exercise startup with the reduced Java runtime used in distribution.
+
+The ING 5.0.5 `getCharacterStream` implementation calls `getBytes`, requesting a
+ByteBuffer codec for CQL TEXT and failing even on `system.local.release_version`.
+Only the identified Cassandra product + ING driver uses `getString` for JDBC
+character types. The UTF-8 cell budget and page/frame limits still apply before
+IPC publication. The scalar may be materialized inside the driver first; the
+worker heap ceiling is the isolation limit, not an individual-cell streaming
+guarantee. No generic object-to-string fallback is introduced.
+
+## Windows alpha 경로 경계 보정
+
+1단계 R02/T02 alpha 예외를 세 경계로 구현한다. Java executable은 Windows
+ASCII 설치 경로를 요구하고 비ASCII이면 연결 전에 relocation 오류를 반환한다.
+worker는 ASCII basename `jdbc-worker.jar`를 사용한다. Unicode 또는 긴 부모
+경로에서는 OS wide child cwd와 상대 basename으로 Java17 ANSI argv 변환을
+피하고, 일반 ASCII 경로에서는 원래 cwd를 보존한다. driver JAR는 canonical
+Windows prefix를 Java NIO 형태로 정규화한 뒤 UTF-8 JSON으로 전달하므로
+Unicode basename과 긴 경로를 별도로 실제 검증한다.
+
+child cwd를 바꿔야 하는 경우 plain relative SQLite 파일명은 원래 cwd 기준
+절대화한다. `:memory:`는 유지하고 모호한 상대 `file:` URI는 명시적으로
+거부한다. 드라이버 고유 파일 property는 절대 경로를 사용해야 한다. 프로세스
+명령 인자에 비밀번호를 넣지 않으며, stderr 보호와 CREATE_NO_WINDOW를 유지한다.
+8.3 short-name이나 unsafe FFI에 의존하지 않는다. UI가 설치 위치를 사전
+안내하는 것과 SDK가 부적합 위치를 거부하는 것은 각각 별도 책임이다.
+## Oracle operational gate mechanics
+
+Use isolated Docker fixtures only. Fixture setup installs JDBC_TEST_SLEEP(seconds)
+in the temporary test schema via SQLPlus; product execution remains one SELECT,
+with no general PL/SQL bypass. Grant only CREATE SESSION/TABLE and quota for the
+application role; create the sleep function from fixture administration and grant
+its owner only the package access needed to compile. ADB tests move from ADMIN
+to the same restricted application schema. Bounded cancellation tests cap waits
+and accept no silent retries or automatic replay. Driver SQL failure must retain
+its SQLState/vendor code; supervisor termination must be Broken/Unknown instead
+of claiming a confirmed rollback. TLS failures are isolated failed connects.
+
+Observed26ai ojdbc17 uses SQLTimeoutException/72000/1013 even for explicit cancel.
+Oracle therefore joins the generation-checked independent deadline path: its
+native timer is disabled and first intent distinguishes Timeout from Cancelled,
+while SQLState/vendor codes survive. Bytes bound explicitly as BLOB use setBlob
+with their exact length on Oracle; RAW remains the ordinary VARBINARY binding.
+A supplied nonzero BLOB length must equal the actual bytes. These changes follow
+actual failures in run46938925894 and require both Oracle version reruns.
+
+For Oracle execute and each fetch request, the supervisor budget is min(runtime.request_timeout, query_timeout+2seconds), using saturating addition. query_timeout=0 disables the query-specific deadline but never disables request_timeout. Omitted options use the existing30second query default; no public API default changes. Metadata initial requests retain their existing stricter budget. Other dialects retain their existing request semantics. A response received before the receiver deadline can win; after watchdog expiry the worker is reaped and state remains Broken/Unknown even if a late reply races with teardown. No execution is automatically replayed. User cancel remains cooperative and force_close remains a separate explicit operation.
+
+Test-only cleanup may retry DROP of its own random fixture table for ORA-00054 only, at most20attempts separated by500ms. This handles server DML-lock release after a killed client; it is not a retry of application writes or a Docker/test-suite retry. All other errors fail immediately and the container is removed in finally.

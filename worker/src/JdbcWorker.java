@@ -35,6 +35,7 @@ public final class JdbcWorker {
   static volatile boolean closed;
   static volatile boolean broken;
   static String product = "";
+  static boolean cassandraTextAdapter;
   static int maxFrame;
   static Cursor cursor;
   static long nextResult = 1;
@@ -194,6 +195,8 @@ public final class JdbcWorker {
         if (enabled && !connection.getAutoCommit() && !tx.equals("manual_idle"))
           throw new Problem("invalid_argument", "commit or rollback before enabling auto-commit");
         connection.setAutoCommit(enabled);
+        if (connection.getAutoCommit() != enabled)
+          throw new Problem("unsupported", "driver did not switch transaction mode");
         tx = enabled ? "auto_commit" : "manual_idle";
         yield object();
       }
@@ -303,6 +306,8 @@ public final class JdbcWorker {
             "tls_verified")) caps.addProperty(key, "unknown");
     boolean postgres =
         product.equals("PostgreSQL") && driverClass.getName().equals("org.postgresql.Driver");
+    cassandraTextAdapter = product.equals("Cassandra")
+        && driverClass.getName().equals("com.ing.data.cassandra.jdbc.CassandraDriver");
     boolean sqlite = product.equals("SQLite") && driverClass.getName().equals("org.sqlite.JDBC");
     boolean knownAdapter =
         postgres
@@ -310,7 +315,9 @@ public final class JdbcWorker {
             || (product.equals("Oracle")
                 && driverClass.getName().equals("oracle.jdbc.OracleDriver"))
             || (product.equals("Neo4j")
-                && driverClass.getName().equals("org.neo4j.jdbc.Neo4jDriver"));
+                && driverClass.getName().equals("org.neo4j.jdbc.Neo4jDriver"))
+            || (product.equals("Cassandra")
+                && driverClass.getName().equals("com.ing.data.cassandra.jdbc.CassandraDriver"));
     if (md != null && knownAdapter) {
       try {
         caps.addProperty("transactions", md.supportsTransactions() ? "supported" : "unsupported");
@@ -384,9 +391,11 @@ public final class JdbcWorker {
       long rowLimit = number(body, "row_limit", 1, Integer.MAX_VALUE - 1);
       statement.setMaxRows((int) rowLimit + 1);
       long timeout = number(body, "query_timeout_ms", 0, Integer.MAX_VALUE);
-      // pgJDBC's native timer uses the same SQLState as user cancel. Our independent
+      // pgJDBC and Oracle native timers are ambiguous with user cancel. Our independent
       // timer records the first cause before cancel, preserving an unambiguous category.
-      statement.setQueryTimeout(product.equals("PostgreSQL") ? 0 : (int) ((timeout + 999) / 1000));
+      statement.setQueryTimeout(
+          (product.equals("PostgreSQL") || product.equals("Oracle"))
+              ? 0 : (int) ((timeout + 999) / 1000));
       timer = deadline(operation, timeout);
       JsonArray parameters = body.getAsJsonArray("parameters");
       for (JsonElement parameter : parameters) bind(statement, parameter.getAsJsonObject());
@@ -451,6 +460,14 @@ public final class JdbcWorker {
           case "timestamp_tz" -> OffsetDateTime.parse(p.getAsString());
           default -> throw new Problem("unsupported", "unsupported parameter type");
         };
+    // Oracle rejects byte[] + Types.BLOB in setObject (ORA-17004). Use the
+    // standard BLOB-specific binding without changing RAW/VARBINARY semantics.
+    if (product.equals("Oracle") && type == Types.BLOB && value instanceof byte[] bytes) {
+      if (scale != 0 && scale != bytes.length)
+        throw new Problem("invalid_argument", "BLOB length differs from supplied bytes");
+      statement.setBlob(index, new ByteArrayInputStream(bytes), bytes.length);
+      return;
+    }
     try {
       statement.setObject(index, value, type, scale);
     } catch (SQLFeatureNotSupportedException unsupported) {
@@ -654,7 +671,11 @@ public final class JdbcWorker {
           Types.CLOB,
           Types.NCLOB -> {
         tag = "text";
-        value = limitedText(rows.getCharacterStream(i), max);
+        // ING 5.0.5 getCharacterStream delegates to getBytes, which requests a
+        // ByteBuffer codec even for TEXT. Its getString uses the proper text codec.
+        // Driver-side scalar materialization remains bounded by the worker heap;
+        // the common UTF-8 check below enforces our returned-cell budget.
+        value = cassandraTextAdapter ? rows.getString(i) : limitedText(rows.getCharacterStream(i), max);
       }
       case Types.OTHER -> {
         if (!Set.of("uuid", "json", "jsonb").contains(typeName))
@@ -738,7 +759,7 @@ public final class JdbcWorker {
   }
 
   static ScheduledFuture<?> deadline(Operation operation, long timeout) {
-    if (!product.equals("SQLite") && !product.equals("PostgreSQL")) return null;
+    if (!product.equals("SQLite") && !product.equals("PostgreSQL") && !product.equals("Oracle")) return null;
     long started = System.nanoTime();
     // SQLite resets a pre-execution interrupt when its VM starts. Reassert cancellation
     // only for this active generation until JDBC returns; never target the next query.
@@ -931,6 +952,8 @@ public final class JdbcWorker {
       if (error instanceof SQLException && operation != null) {
         if (operation.timedOut) kind = "timeout";
         else if (operation.cancelled && product.equals("SQLite") && vendor != null && vendor == 9)
+          kind = "cancelled";
+        else if (operation.cancelled && product.equals("Oracle") && vendor != null && vendor == 1013)
           kind = "cancelled";
       }
       if (operation != null && (operation.implicitCommitPossible || operation.cleanupUncertain))

@@ -1,11 +1,29 @@
 # Validation and requirement review
 
-Date: 2026-12-03. This records actual local evidence; CI files or planned tests are
-not counted as passes. No credentials, connection URL or result payloads are
-included. Native Windows validation and long soak are reported by the root
-integration review, not inferred from these macOS results.
+Date: 2026-12-03. This document distinguishes current acceptance evidence from
+historical bring-up runs. Credentials and private connection data are excluded.
 
-## Executed checks
+## Current acceptance summary (R01–R39)
+
+- [Dual native PG/SQLite/runtime46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583),
+  source `3d1392a7cb98e174ba91c42267fedce4bdc77b9e`: macOS ARM64 and Windows x64
+  passed9unit,7PG,4SQLite, TLS identity/expiry, worker SQL errors, portable process
+  faults, release jlink/archive relocation and actual SELECT without system Java.
+  Windows adds a no-console worker check. See [platform scope](PLATFORM-VALIDATION.md).
+- [Neo4j native46935225561](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225561)
+  passes the declared scalar SQL subset on both targets at the same source.
+- [PostgreSQL10–19 matrix](POSTGRES-VERSIONS.md) is80executed tests across ten named
+  macOS patch versions at0bf1846, not a claim that each patch was run on Windows.
+- [Cassandra46936208418](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46936208418)
+  is Linux scalar CQL evidence at84c946f1; native Cassandra/TLS remain unverified.
+- Oracle's last integrated DML/DDL evidence isecb20fd. The expanded Oracle owner's
+  final report will update those rows; newer Oracle conclusions are not inferred.
+- Windows full Unicode runtime installation is explicitly unsupported in this
+  alpha; ASCII/space installation and Unicode DB/driver paths pass separately.
+  Multi-hour soak, clean-desktop installation, signing and UI acceptance remain
+  independent gates. No history row marked pending overrides later explicit proof.
+
+## Initial local checks (historical snapshot)
 
 | Evidence | Command / scope | Result |
 |---|---|---|
@@ -88,42 +106,42 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 
 | Requirement | Implementation / evidence | State and remaining work |
 |---|---|---|
-| R01 independent library | Cargo crate, smoke, public Session | Implemented/local pass |
-| R02 native targets | macOS aarch64 V01–V10 | Windows native evidence pending integration CI |
-| R03 bundled runtime | explicit Java/worker paths; packaging separate | Native package smoke pending root/platform review |
-| R04 unmodified JAR | V03/V04, SHA table | PG/SQLite pass; others unverified |
-| R05 connection/auth/timeout | bad auth, handshake/execute watchdog | Local pass; unreachable-host permutations pending |
-| R06 bind/query/update | PG/SQLite real tests | Local pass |
+| R01 independent library | Cargo crate, public Session, native smoke | Implemented; dual-native baseline passes |
+| R02 native targets | Dual-native46935225583 | PASS macOS ARM64/Windows x64 within explicit alpha installation scope |
+| R03 bundled runtime | Native jlink/archive/SELECT, Java removed from PATH | PASS both targets; clean desktop without Java separately pending |
+| R04 unmodified JAR | Pinned driver SHA table, actual vendor suites | PG/SQLite/Neo4j native pass; Oracle/Cassandra named endpoint subsets only |
+| R05 connection/auth/timeout | bad auth, handshake/execute watchdog | Dual-native baseline pass; unreachable-host permutations pending |
+| R06 bind/query/update | PG/SQLite real tests | Dual-native baseline pass |
 | R07 value precision | V03/V04 | Listed types pass; vendor types/LOB expansion pending |
-| R08 page/cap | V03/V04, strict page invariant tests | Local pass; full RSS evidence pending soak |
-| R09 large cells/framing | V01/V03 | Local pass |
+| R08 page/cap | V03/V04, strict page invariant tests | Dual-native baseline pass; full RSS evidence pending soak |
+| R09 large cells/framing | V01/V03 | Dual-native baseline pass |
 | R10 result columns | ordinal/type/nullability fields | Local pass for fixtures; broad driver types pending |
 | R11 metadata | JDBC metadata cursors | PG column + SQLite table/column/PK pass; full schema/catalog matrix pending |
 | R12 cancellation | V03/V04, generation-locked control | Named PG10–19/macOS and SQLite cases pass; other driver/OS combinations remain separate |
-| R13 deadlines | PG/SQLite cause-tracking worker timers, Rust watchdog | Local pass |
-| R14 isolation | one process/session, foreign-ID and observer tests | Local pass |
-| R15 transactions | observer tests + conservative state | Local pass; generic driver semantics unknown |
-| R16 cleanup | failure fixtures, repeat sessions, file removal | Local pass; long-duration leak evidence pending |
-| R17 diagnostics | real SQLState + subclass fixtures | Local pass |
+| R13 deadlines | PG/SQLite cause-tracking worker timers, Rust watchdog | Dual-native baseline pass |
+| R14 isolation | one process/session, foreign-ID and observer tests | Dual-native baseline pass |
+| R15 transactions | observer tests + conservative state | Dual-native baseline pass; generic driver semantics unknown |
+| R16 cleanup | failure fixtures, repeat sessions, file removal | Dual-native baseline pass; long-duration leak evidence pending |
+| R17 diagnostics | real SQLState + subclass fixtures | Dual-native baseline pass |
 | R18 TLS | V06 real driver | Trusted/wrongCA/hostname pass; expired certificate rejected by real pgJDBC (V11) |
 | R19 capabilities | three-state public capability | Conditional adapter capabilities; unknown adapters remain Unknown, exact versions in compatibility evidence |
-| R20 reconnect/outcome | force_close Broken, new generation, no replay | Implemented/local pass |
-| R21 IPC | strict framed JSON + fault fixtures | Local pass |
+| R20 reconnect/outcome | force_close Broken, new generation, no replay | Implemented; dual-native baseline pass |
+| R21 IPC | strict framed JSON + fault fixtures | Dual-native baseline pass |
 | R22 secrets | stdin-only, stripped env, redacted Debug/errors | Canary auth test pass; full OS argv/log audit pending root review |
-| R23 packaging/license | Gson pinned artifact+full license | Worker pass; bundled JRE/native packaging platform-owned |
-| R24 Gitflow/public | dedicated feature worktree commits | Root-managed integration/publication review |
+| R23 packaging/license | Gson/JRE notices, immutable inventory, archive tests | PASS both native package gates; unsigned artifacts, clean-host pending |
+| R24 Gitflow/public | Public repository, main/develop and codex/feature branches | Implemented; root owns release branch/tag approval |
 | R25 Oracle | Oracle dialect + common bridge | Oracle19c/26ai DML+DDL/state suites passed at ecb20fd; exact runs below |
 | R26 research preservation | V08/V09 | Original source unchanged, independent copied crate |
-| R27 option bounds | overflow/count/size/depth tests | Local pass |
-| R28 close policy | reject pending or rollback | Local pass |
-| R29 examples/docs | README API and smoke binaries | API compiles; final public docs review pending |
+| R27 option bounds | overflow/count/size/depth tests | Dual-native baseline pass |
+| R28 close policy | reject pending or rollback | Dual-native baseline pass |
+| R29 examples/docs | Compiling API/examples, requirements and compatibility reconciliation | Native examples/smoke compile; root final release review pending |
 | R30 single SQL | dialect parser + JDBC token adaptation | Tested dialect examples pass; vendor syntax gaps explicit |
 | R31 adapter separation | URL dialect + additive helper | Implemented/local tests |
-| R32 SQLite | V04 | macOS local pass; Windows native pending |
+| R32 SQLite |4real tests on each target,46935225583 | PASS macOS/Windows file/typed value/tx/cancel/deadline/cleanup cases |
 | R33 Oracle versions | compatibility matrix | Original named Oracle endpoint suites passed; additional types/features remain unverified |
 | R34 PG10..latest | final0bf1846 matrix, POSTGRES-VERSIONS | All ten named macOS patch versions pass with42.7.15; other OS/patches separate |
-| R35 NoSQL/Graph JDBC | Generic connection path + V12 | Neo4j scalar SQL translation pass; other drivers experimental |
-| R36 Neo4j evidence | V12 | Named macOS/Windows scalar suite passed; TLS/cancel/deadline pending |
+| R35 NoSQL/Graph JDBC | Neo4j scalar SQL + isolated Cassandra scalar CQL | Neo4j dual-native pass; Cassandra named Linux subset; others experimental |
+| R36 Neo4j evidence | Native46935225561 at3d1392a | Both targets scalar suite PASS; TLS/cancel/deadline remain pending |
 | R37 native Cypher | Guard unchanged | Deferred separate grammar/API approval; no unsafe SQL bypass |
 | R38 Oracle endpoints | V13 + opt-in test | Original and DDL/state suites passed on19c/26ai at ecb20fd |
 | R39 document scalars | V14/V15 | Explicit text representation with original metadata; no numeric JSON reparsing |
@@ -222,3 +240,32 @@ is separate: run46934195266 remained under Windows launcher investigation at
 this recording, so native/package rows are not silently promoted. Multi-hour
 soak, broad metadata escaping, all vendor types, Oracle26TCPS and GraphTLS remain
 separate evidence requirements. A design goal or workflow file is not a PASS.
+
+The cleaned-up matrix helper was separately executed against PostgreSQL19.0
+at80b162e:7JDBC+1TLS tests passed in110.75s; source/worker guards
+and stop/cleanup succeeded. The original ten-version evidence remains0bf1846.
+
+## Cassandra step5 acceptance
+
+The optional wide-column goal in phase1, the phase2 isolated worker/cap contract,
+and the phase3 ING source reference were checked against actual execution.
+[Run46936208418](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46936208418)
+at `84c946f11661181911448bb517e9dfd85b803c48` passes the full Cassandra scalar
+suite on the product reduced Java17 module set. See [exact scope](CASSANDRA.md).
+The observed TEXT/ByteBuffer mismatch was a driver character-stream behavior,
+fixed only for the identified ING adapter with returned UTF-8 limits retained.
+No classloader, Java module or public API changes were necessary.
+
+Local checks also passed:9 Rust unit tests,5 native malformed/timeout/reaping
+fixture tests, all-targets Clippy with warnings denied, formatting and4 Python
+download-policy tests. The common build dependency downloader retries only
+HTTP429/5xx at most5times, honors Retry-After with a30s sleep ceiling, and leaves
+checksum failures and HTTP401/403/404 fatal. One intervening CI run failed at
+Maven429 before any DB test; this is not counted as a compatibility pass.
+These Cassandra checks do not upgrade unrelated platform or vendor evidence.
+
+Native runtime follow-up at3d1392a passed both macOSARM64 and Windowsx64:
+[run46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583).
+Windows requires an ASCII runtime installation path; its Unicode runtime probe
+is recorded as unsupported observed failure. Unicode DB/JAR paths and ASCII
+runtime with spaces passed. See [platform details](PLATFORM-VALIDATION.md).

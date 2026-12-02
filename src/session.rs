@@ -265,6 +265,15 @@ struct ActiveResult {
     row_limit: u64,
     max_page_bytes: usize,
     max_cell_bytes: usize,
+    query_timeout: Duration,
+}
+
+fn query_request_budget(dialect: SqlDialect, request: Duration, query: Duration) -> Duration {
+    if dialect == SqlDialect::Oracle && !query.is_zero() {
+        request.min(query.saturating_add(Duration::from_secs(2)))
+    } else {
+        request
+    }
 }
 /// A blocking JDBC session. Use on a background thread, not the UI event loop.
 pub struct Session {
@@ -629,10 +638,24 @@ impl Session {
             max_frame: runtime.max_frame_bytes,
             dialect,
         };
-        let response=session.shared.request("connect",json!({"driver_jars":jars,"driver_class":driver.class_name,"url":options.url,"properties":options.properties,"connect_timeout_ms":duration_ms(options.connect_timeout)?}),options.connect_timeout)?;
+        let response = match session.shared.request(
+            "connect",
+            json!({"driver_jars":jars,"driver_class":driver.class_name,"url":options.url,"properties":options.properties,"connect_timeout_ms":duration_ms(options.connect_timeout)?}),
+            options.connect_timeout,
+        ) {
+            Ok(response) => response,
+            Err(mut error) => {
+                // No Session escapes a failed connect. Reflect the actual supervisor
+                // teardown even when the driver uses a non-08 SQLState for TLS errors.
+                let _ = session.shared.force_close();
+                error.session_state = session.state();
+                return Err(error);
+            }
+        };
         session.capabilities =
             serde_json::from_value(response.get("capabilities").cloned().unwrap_or(json!({})))
                 .map_err(|_| {
+                    let _ = session.shared.force_close();
                     session.shared.failure(
                         ErrorKind::Protocol,
                         "invalid connection capabilities",
@@ -730,7 +753,8 @@ impl Session {
             self.shared
                 .failure(ErrorKind::InvalidArgument, "invalid parameters", true)
         })?;
-        let response = self.shared.request("execute", body, self.shared.timeout)?;
+        let budget = query_request_budget(self.dialect, self.shared.timeout, options.query_timeout);
+        let response = self.shared.request("execute", body, budget)?;
         self.query_result(response, &options)
     }
     fn query_result(&mut self, response: Json, options: &ExecuteOptions) -> Result<QueryResult> {
@@ -782,6 +806,7 @@ impl Session {
                     row_limit: options.row_limit,
                     max_page_bytes: options.max_page_bytes,
                     max_cell_bytes: options.max_cell_bytes,
+                    query_timeout: options.query_timeout,
                 };
                 self.validate_page(&page, &active, options.page_rows)?;
                 active.rows_read = page.rows_read;
@@ -818,7 +843,11 @@ impl Session {
         let response = self.shared.request(
             "fetch",
             json!({"result_id":result.token.to_string(),"page_rows":page_rows}),
-            self.shared.timeout,
+            query_request_budget(
+                self.dialect,
+                self.shared.timeout,
+                self.active_result.unwrap().query_timeout,
+            ),
         );
         match response {
             Ok(response) => {
@@ -921,6 +950,14 @@ impl Session {
         Ok(())
     }
     pub fn set_auto_commit(&mut self, enabled: bool) -> Result<()> {
+        if !enabled && self.capabilities.transactions == Support::Unsupported {
+            let mut error = Error::new(
+                ErrorKind::Unsupported,
+                "This driver does not support manual transactions",
+            );
+            error.session_state = self.state();
+            return Err(error);
+        }
         self.transaction("set_auto_commit", json!({"enabled":enabled}))?;
         self.capabilities.streaming = if !enabled && self.streaming_eligible {
             Support::Supported
@@ -1212,6 +1249,31 @@ mod tests {
         for value in values {
             let bytes = serde_json::to_vec(&value).unwrap();
             assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), value);
+        }
+    }
+    #[test]
+    fn oracle_grace_is_bounded_without_changing_other_dialects() {
+        let budget = |dialect, request, query| {
+            query_request_budget(
+                dialect,
+                Duration::from_secs(request),
+                Duration::from_secs(query),
+            )
+        };
+        assert_eq!(budget(SqlDialect::Oracle, 60, 1), Duration::from_secs(3));
+        assert_eq!(budget(SqlDialect::Oracle, 2, 1), Duration::from_secs(2));
+        assert_eq!(budget(SqlDialect::Oracle, 60, 0), Duration::from_secs(60));
+        assert_eq!(budget(SqlDialect::Oracle, 60, 30), Duration::from_secs(32));
+        assert_eq!(
+            query_request_budget(SqlDialect::Oracle, Duration::from_secs(60), Duration::MAX),
+            Duration::from_secs(60)
+        );
+        for dialect in [
+            SqlDialect::PostgreSql,
+            SqlDialect::SQLite,
+            SqlDialect::Generic,
+        ] {
+            assert_eq!(budget(dialect, 60, 1), Duration::from_secs(60));
         }
     }
 }

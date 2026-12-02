@@ -66,7 +66,7 @@ def verify(source, environment=None):
             raise RuntimeError(f'Packaged Rust JDBC smoke failed (exit {result.returncode}); credentials/driver diagnostics withheld')
         if marker.exists():
             raise RuntimeError('Package attempted to invoke system Java')
-        return {'inventory': 'pass', 'relocated_path_with_spaces': 'pass', 'unicode_runtime_path': unicode_runtime, 'empty_cwd': 'pass', 'without_system_java': 'pass', 'rust_jdbc_select_one': 'pass', 'target': manifest['target'], 'java_version': manifest['java_version'], 'clean_machine_test': 'not_run', 'signing': manifest['signing']}
+        return {'inventory': 'pass', 'relocated_path_with_spaces': 'pass', 'unicode_runtime_path': unicode_runtime, 'empty_cwd': 'pass', 'without_system_java': 'pass', 'rust_jdbc_select_one': 'pass', 'target': manifest['target'], 'version': manifest['version'], 'source_commit': manifest['source_commit'], 'java_version': manifest['java_version'], 'clean_machine_test': 'not_run', 'signing': manifest['signing']}
 
 
 if __name__ == '__main__':

@@ -4,8 +4,9 @@ A Rust library that runs unmodified JDBC drivers in a supervised Java process.
 Each session owns one worker. A blocked or crashed driver can be terminated
 without taking down the application hosting this crate.
 
-This repository contains working PostgreSQL and SQLite integration paths and is
-still under validation. It is not yet a general compatibility guarantee for all
+This repository contains verified PostgreSQL and SQLite integration paths and
+named Oracle, Neo4j and Cassandra compatibility suites. It remains an alpha
+implementation with the limits recorded in the compatibility matrix. It is not yet a general compatibility guarantee for all
 JDBC drivers or a stable production release.
 
 ## Current scope
@@ -17,6 +18,10 @@ JDBC drivers or a stable production release.
   cancellation and worker-enforced query deadlines.
 - Oracle19c ADB (TCPS) and26ai Free: named Linux/Java17/ojdbc17 endpoint suites
   passed, including DDL-state observers at ecb20fd; see exact compatibility runs.
+- Neo4j: opt-in scalar SQL translation through the official JDBC driver; native
+  Cypher and graph-object results are outside the current API.
+- Cassandra: the named real-server suite verifies its narrow scalar CQL adapter;
+  this is not a general NoSQL interface.
 - Other JDBC drivers: registration/connection uses the common bridge, with a
   generic SQL grammar and unknown capabilities. Cypher, Gremlin and other
   non-SQL query languages need dedicated adapters and are not promised.
@@ -24,6 +29,25 @@ JDBC drivers or a stable production release.
 The named PostgreSQL10–19 patch versions passed the frozen macOS matrix.
 Other patches and platforms require their own evidence. See
 [validation evidence](docs/VALIDATION.md) and [compatibility](docs/COMPATIBILITY.md).
+
+## Runtime packages
+
+Native developer packages contain a pinned Java runtime, worker, licenses and
+`jdbc-smoke`; they are library support bundles, not a graphical database client.
+See [packaging and verification](docs/PACKAGING.md) for layout and commands.
+The macOS ARM64 and Windows x64 baseline passed
+[the native validation run](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583).
+On Windows, extract the alpha runtime to an ASCII folder such as
+`C:\Apps\JDBC Runtime`; spaces are supported. Unicode database and driver paths
+remain supported by the tested cases. A separate Unicode runtime launcher
+experiment does not change the alpha support policy. Research source
+`172e7163b37c177108ad3a32b095f891fa6fd13a` passed a Korean-path worker probe,
+but emoji and complete SDK/package acceptance remain unresolved; see the
+[separate native research result](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46947161223).
+
+Release ZIP manifests record package version and source commit. Publication
+requires both native packages to match the tag and its source; the accompanying
+`SHA256SUMS` hashes the unchanged archives. Packages remain unsigned.
 
 ## Build
 

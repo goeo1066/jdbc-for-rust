@@ -161,3 +161,59 @@ R39→2단계19절→실제 PG/SQLite tests를 연결한다. [PostgreSQL JSON](h
 ## 10. 단계5 교정 재검토
 
 R15/R28 SQLite 실제실패후INSERT→commit 재현으로 rollback-required상태가덮어써지는개발결함을확인했다. 상태sticky회귀를추가한다. R19는드라이버보고와검증인증의혼합을수정하여adapter조건/compatibility증거를분리한다. R11/R13은metadata쿼리옵션이기존globalwatchdog에묻혀있던결함을요청별기한으로수정한다. OracleDDL의implicitcommit은[Oracle SQL COMMIT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/COMMIT.html)경계이며단일SQL검사로차단됐다고주장하지않는다. 새Oracleobserver회귀는성공DDL및실패DDL시도전DML가시성을구분하고기존DML상태를보존한다. 공개API변경없이privatewire필드만추가하며기존PG/SQLite회귀를유지한다.
+
+
+## Wide-column database review
+
+The [ING Cassandra JDBC driver](https://github.com/ing-bank/cassandra-jdbc-wrapper) documents Java 17 and its CQL connection URL. The [DBeaver Cassandra documentation](https://github.com/dbeaver/dbeaver/wiki/Cassandra) distinguishes schema browsing and CQL execution. The compatibility target uses these two functions and the existing JDBC API. Use a local disposable node from the [Apache project](https://cassandra.apache.org/doc/latest/cassandra/installing/installing.html) for acceptance. General CQL batches, collections, TLS and multi-node operation each need a separate test.
+
+The pinned 5.0.5 [CassandraResultSet source](https://github.com/ing-bank/cassandra-jdbc-wrapper/blob/v5.0.5/src/main/java/com/ing/data/cassandra/jdbc/CassandraResultSet.java)
+implements character streams through the binary getter. Actual run
+[46935116099](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935116099)
+confirmed the TEXT/ByteBuffer codec mismatch after successful reduced-JRE
+connection. The narrow scalar-text adapter retains returned-cell byte budgets;
+its acceptance includes an oversized UTF-8 text error followed by metadata reuse.
+
+## Windows alpha 경로 기획 재검토
+
+1단계 R02/T02→2단계 경로 경계→실제 native 결과를 순서대로 재대조했다.
+Command의 wide API 사용만으로 Java17 내부 ANSI argument/DLL lookup까지
+Unicode-safe하다고 본 초기 가정은 기획상의 오류였다.
+[실측 실패46934935944](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46934935944)와
+[범위 보정 후 양 OS 성공46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583)를
+분리한다. Windows runtime Unicode 실패는 계속 실패/제약으로 기록하며,
+ASCII+공백 설치 성공과 Unicode DB/JAR 성공을 합쳐 전체 Unicode 설치 성공으로
+표기하지 않는다. macOS 전체 Unicode 이동 gate는 유지했다.
+
+[Microsoft short-path 문서](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getshortpathnamew)는
+NTFS에서도 short-name이 없을 수 있음을 명시하므로 한국어 계정 지원을 8.3
+별칭에 의존시키지 않는다. 후속 wide-aware launcher는 동적 heap/frame 인자,
+DB별 상대경로 및 resource 발견 계약을 다시 설계/검증한 뒤 범위를 확대한다.
+서명·clean-host·IME는 이 보정으로 통과 처리하지 않는다.
+## Oracle operational gate references
+
+[Oracle JDBC troubleshooting](https://docs.oracle.com/en/database/oracle/oracle-database/21/jjdbc/JDBC-troubleshooting.html)
+explains that Statement.cancel and setQueryTimeout may be delayed and cannot
+guarantee a responsive network peer. Therefore actual short test-schema sleeps
+check clean cancellation, while the supervisor remains a separate safety bound.
+[OracleConnection TLS properties](https://docs.oracle.com/en/database/oracle/oracle-database/26/jajdb/oracle/jdbc/OracleConnection.html)
+define server-DN matching independently of trust anchors. Test each negative
+condition separately; a trusted connection alone proves neither negative case.
+This extension retains phase1 goals and phase2 resource/security boundaries.
+
+Actual19c TCPS runs46938925823 and46940124119 completed the sleep despite
+cancellation, while26ai TCP cancellation succeeded. An explicit19c fixture comparison used
+the documented `oracle.net.disableOob=true` option; it did not interrupt the sleep.
+This was an endpoint-profile experiment, not a global product default.
+[OracleConnection network properties](https://docs.oracle.com/en/database/oracle/oracle-database/26/jajdb/oracle/jdbc/OracleConnection.html).
+Cancellation, timeout and forced-close checks are independent tests so a failure
+in one cannot hide evidence for the other two.
+
+The19c sleep fixture remained non-interruptible with both default and in-band cancellation, although26ai interrupted it. Treating every successful cancel request as confirmed cancellation would contradict the measured behavior. Keep requested-versus-completed distinction, test an independent bounded CPU SELECT, and bound query deadlines with the supervisor rather than silently treating a late driver success as timely completion. Recheck the phase1 outcome/observer requirements and phase2 zero/default/grace/race rules in both vendor suites.
+
+Actual26ai run46946400236 confirmed that the new3second supervisor wins over delayed cancellation of a sleep inside a pending manual transaction. The bridge correctly returned Timeout/Broken/Unknown; the test incorrectly expected Ready by version. Revise that acceptance assumption (phase1), retain the deadline contract (phase2), and independently observe committed visibility. ORA-00054 during immediate fixture DROP additionally proves worker exit is not synonymous with immediate server lock release.
+
+The CPU control in actual19c run46946400313 and26ai run46946400236 returned
+Cancelled/72000/vendor1013 with Ready and successful reuse. The19c sleep limitation
+therefore cannot be generalized to all19c TCPS statements or attributed solely to
+TLS transport. It remains necessary to bound uncooperative statement paths.

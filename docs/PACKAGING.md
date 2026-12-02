@@ -64,7 +64,7 @@ bundle/
 
 The package preserves the jlink `legal` directory and Java distribution notices, plus the project's MIT license and worker notices. Temurin's distribution is GPLv2 with Classpath Exception; consult the actual licenses included in the downloaded distribution and retain required notices/source references. [Temurin licensing FAQ](https://adoptium.net/docs/faq/). Applications distributing this bundle must also carry their own dependencies' notices.
 
-`manifest.json` records OS/architecture, source commit, Java version/vendor, pinned source archive, module roots, signing status, and all staged file hashes. Hashes detect accidental modifications; this unsigned manifest is not a publisher signature or an authenticity trust root.
+`manifest.json` records the Cargo package `version`, OS/architecture, source commit, Java version/vendor, pinned source archive, module roots, signing status, and all staged file hashes. Hashes detect accidental modifications; this unsigned manifest is not a publisher signature or an authenticity trust root.
 
 ## Verify without system Java
 
@@ -97,3 +97,17 @@ The database password is random per invocation; the temporary password file is r
 ## Signing and public distribution
 
 Current generated bundles are labelled **unsigned developer artifacts**. They are not notarized macOS apps or signed Windows installers. The future client package owns `.app`/installer identity, nested Java signing, update policy, and clean-host installation tests. Do not equate a published source repository or successful archive upload with end-user release completion.
+
+## Prerelease publication gate
+
+A preview tag must be exactly `v` plus `[package].version` in the tagged
+`Cargo.toml`. The publishing workflow waits for a successful native run at that
+exact commit, downloads both archives from that single run, and checks each
+embedded manifest against the tag, source commit, native target, verified runtime
+flag and complete file inventory. A missing platform, stale package version,
+mixed commit or modified file stops publication. `SHA256SUMS` remains the SHA-256
+of the original, unchanged ZIP files. The gate does not make unsigned binaries
+signed or claim that manual GUI/clean-machine tests ran.
+
+Versions and tags are prepared on the reviewed release branch; rebuilding a
+previous version's archive without recording the new version is not acceptable.

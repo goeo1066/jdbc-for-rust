@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 
@@ -145,6 +146,7 @@ def build_bundle(java_home, worker_dir, output, *, allow_unverified_jdk=False, s
         git = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
         manifest = {
             'schema_version': 1, 'product': 'jdbc-for-rust-worker-runtime', 'target': target,
+            'version': tomllib.loads((Path(__file__).resolve().parents[1] / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version'],
             'source_commit': git.stdout.strip() if git.returncode == 0 else None,
             'java_version': actual_version, 'java_vendor': release.get('IMPLEMENTOR', '').strip('"'),
             'release_eligible_runtime': verified, 'java_modules': MODULES,
