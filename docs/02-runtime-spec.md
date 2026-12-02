@@ -220,3 +220,11 @@ worker는 DB product name을 확인한 후 vendor별 옵션을 적용한다. Pos
 SQLite Xerial driver는 native library를 JAR에서 추출하므로 두 target의 native 포함 여부와 writable temporary directory를 검증한다. 프로세스 격리는 네이티브 driver crash에도 UI가 종료되지 않는 경계다. driver가 보고하는 JDBC INTEGER와 실제 64-bit SQLite integer 값의 차이를 처리하여 i64가 i32로 잘리지 않게 한다. BLOB/CLOB은 제한된 stream으로 읽는다. 저장된 REAL과 TEXT를 동일 Decimal로 위장하지 않는다.
 
 Oracle/Generic metadata capability는 driver metadata 결과와 실제 테스트를 구분한다. driver가 connection을 열 수 있다는 사실만으로 해당 DB의 모든 기능을 Supported로 바꾸지 않는다. 지원표는 product·server major·JAR SHA·JRE·OS·기능의 교차 조합이며 PostgreSQL10..최신도 각 major 행으로 관리한다.
+
+## 17. Neo4j JDBC 검증 설계 — 기준선 0.3
+
+첫 경로는 기존 Generic SQL grammar와 `org.neo4j.jdbc.Neo4jDriver`를 그대로 사용하고 연결 property `enableSQLTranslation=true`를 사용자가 명시한다. 공식 full-bundle만 SQL translator를 포함하므로 bundle 종류를 구별한다. URL `jdbc:neo4j://localhost:<port>/neo4j`와 credential stdin 전달, 기존 worker framing/page/cell/deadline/transaction 경계를 보존한다. JDBC driver의 setMaxRows/fetchSize/queryTimeout/metadata 구현 차이는 실제 결과로 판단한다. scalar JDBC 타입만 기존 Value에 매핑하며 복합 graph object를 문자열로 몰래 축소하지 않는다.
+
+native Cypher는 기존 execute의 single-SQL 정책을 약화하지 않는다. 구현 전 별도 query-language API 및 conservative grammar 범위를 메인에 제안한다. Cypher procedure·subquery·write keyword 차단을 단순 세미콜론 split이나 문자열 regex로 대신하지 않는다. 실제 안전한 subset을 증명하지 못하면 SQL translation 경로만 공개한다.
+
+Oracle 검증은 JDBC_TEST_ORACLE_* 환경을 사용하는 ignored test로 분리한다. SELECT FROM dual, 정확한 NUMBER 문자열·NULL·timestamp, metadata, 사용자 소유 disposable table과 두 연결의 commit/rollback 관찰이 목표다. DDL implicit commit은 테스트 setup/teardown에만 사용하며 제품 transaction guard 의미와 혼합하지 않는다.

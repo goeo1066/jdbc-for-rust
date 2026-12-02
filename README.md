@@ -162,3 +162,12 @@ The earlier custom Rust JVM remains separately documented under
 
 The Rust library is MIT licensed. Gson and runtime/driver distributions carry
 their own licenses. Product packaging must preserve their notices and provenance.
+
+### Graph JDBC and Oracle endpoints
+
+Neo4j uses the official JDBC full-bundle with explicit
+`enableSQLTranslation=true` in connection properties. The existing SQL API
+remains a single-statement interface; native Cypher and graph-object rendering
+are not enabled. See [Neo4j/Oracle test setup](docs/NEO4J-AND-ORACLE-TESTING.md)
+for version-specific evidence, limits and opt-in endpoint tests. Oracle19c/26ai
+remain unverified until the real endpoint suite passes for each version.

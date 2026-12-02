@@ -134,3 +134,14 @@ UI만 단일 문장 검증하면 다른 Rust 소비자는 다중문장을 보낼
 - [sqlparser dialect API](https://docs.rs/sqlparser/latest/sqlparser/dialect/index.html): PostgreSQL/SQLite/Oracle/Generic parser 선택을 transport와 분리한다.
 
 새로운 위험: SQLite64-bit값을 JDBC INTEGER 코드만 보고 i32로 읽는 손실, PostgreSQL property를 다른 driver에 주입하는 오류, Oracle dialect 존재를 실제19c/26ai 호환성으로 오인, GenericJDBC를 모든NoSQL쿼리언어지원으로 오인. 각각 T32/T31/T33/T35와 compatibility 상태로 방지한다. 이 기준선 검토 후 SQLite 구현·실연결 검증을 수행한다.
+
+## 7. GraphDB 0.3 공식 참고·정합성 재검토
+
+- [Neo4j JDBC manual](https://neo4j.com/docs/jdbc-manual/current/): client JDK17, server Neo4j5.5+ 요구와 JDBC metadata/SQL translator 경계를 확인한다.
+- [공식 배포 구성](https://neo4j.com/docs/jdbc-manual/current/distribution/): full-bundle와 translator 없는 bundle을 구별한다.
+- [연결 설정](https://neo4j.com/docs/jdbc-manual/current/configuration/): enableSQLTranslation은 기본 false이며 opt-in으로만 활성화한다.
+- [Neo4j5 서버 요구사항](https://neo4j.com/docs/operations-manual/5/installation/requirements/): Java17과 서버 배포 조합을 확인한다.
+
+R36→2단계17절→실제 opt-in test, R37→별도 안전 grammar/API 승인, R38→실제 Oracle endpoint test로 연결한다. GraphDB 제품명만으로 기존 R07 precision/R08 bounds/R15 tx/R22 secrets 보장을 완화하지 않는다. scalar 지원과 graph 시각화는 별도 상태다. 0.2의 Generic native non-SQL 미지원 계약은 새 API 승인 전까지 그대로 유지한다.
+
+Oracle endpoint 시험은 [Oracle26 JDBC 호환성 표](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/JDBC-getting-started.html)와 [Oracle 데이터 매핑](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/accessing-and-manipulating-Oracle-data.html)을 참고한다. 공식 certification과 이 라이브러리 실제 검증은 구분한다. Java17에서 적합한 ojdbc artifact를 지정하며 NUMBER는 BigDecimal 경로를 사용한다.

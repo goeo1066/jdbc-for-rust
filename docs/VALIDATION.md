@@ -11,14 +11,16 @@ integration review, not inferred from these macOS results.
 |---|---|---|
 | V01 | `cargo test` | 7 library tests + 4 Unix process-fault tests passed; real DB tests explicitly ignored in this command |
 | V02 | `cargo clippy --all-targets -- -D warnings` | Passed |
-| V03 | `cargo test --test postgres -- --ignored --test-threads=1` | 5 real PostgreSQL tests passed; earlier run 6.25 s, concurrent-build rerun 47.89 s |
-| V04 | `cargo test --test sqlite -- --ignored` | 2 real SQLite file/cancel tests passed; earlier run 1.10 s, concurrent-build rerun 9.94 s |
+| V03 | `cargo test --test postgres -- --ignored --test-threads=1` | 5 real PostgreSQL tests passed; earlier run 6.25 s, concurrent-build rerun 47.89 s; Graph fallback regression under host load 144.24 s |
+| V04 | `cargo test --test sqlite -- --ignored` | 2 real SQLite file/cancel tests passed; earlier run 1.10 s, concurrent-build rerun 9.94 s; strengthened cancellation regression 13.31 s |
 | V05 | `cargo test --test worker_sql_errors -- --ignored` | 3 tests: exception code/state preserved, optional generic APIs Unknown, overlapping/URL-encoded secrets redacted |
 | V06 | `cargo test --test tls -- --ignored` | Trusted certificate accepted, wrong CA and hostname rejected; SQLState preserved; 1.30 s |
 | V07 | `jdbc-soak --duration-seconds 30 --iterations 210` | 210 iterations / 22 s, 10 cancellations, maximum observed cancel 4 ms, 2 worker recycles, zero unexpected errors |
 | V08 | `cargo test --manifest-path research/jdbc-jvm/Cargo.toml` | 12 original tests + 1 compile doctest passed |
 | V09 | research clippy all-targets `-D warnings` | Passed |
 | V11 | `run_expired_tls.py --cert … --key …` | Actual pgJDBC rejects expired CA-signed localhost certificate before authentication; SQLState 08006; 1.00 s |
+| V12 | `cargo test --test neo4j -- --ignored` | Actual Community5.26.0/full-bundle6.15.1 SQL translation: exact scalars, bind, row cap, Tables metadata, observer commit/rollback; 39.60 s |
+| V13 | `cargo test --test oracle --no-run` | Compile pass only; Oracle endpoints Pending, not executed locally |
 | V10 | `build-worker.py --with-test-fixtures` using Temurin17 | Java17 worker and test-only driver built, pinned Gson+license verified |
 
 V07 is a short exercise, not a long-duration reliability claim. The root agent
@@ -116,7 +118,10 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R32 SQLite | V04 | macOS local pass; Windows native pending |
 | R33 Oracle versions | compatibility matrix | Unverified; no support claim |
 | R34 PG10..latest | version-specific matrix | PG19 local pass; other majors pending |
-| R35 NoSQL/Graph JDBC | Generic connection path | Experimental; non-SQL languages unsupported |
+| R35 NoSQL/Graph JDBC | Generic connection path + V12 | Neo4j scalar SQL translation pass; other drivers experimental |
+| R36 Neo4j evidence | V12 | Named local combination pass; Windows/TLS/cancel/deadline pending |
+| R37 native Cypher | Guard unchanged | Deferred separate grammar/API approval; no unsafe SQL bypass |
+| R38 Oracle endpoints | V13 + opt-in test | Compiled; actual19c/26ai execution Pending |
 
 ## Review findings and fixes
 
@@ -128,3 +133,18 @@ JDBC question-mark parser mismatch, row-limit lookahead decoding an excluded
 large value, and SQLException subclass code/state loss. Each has direct real or
 fault-fixture coverage. Product/driver scope expansion was instead handled by
 updating steps 1→2→3 before implementation.
+
+Neo4j compatibility defects found by real execution: optional
+`getMoreResults(int)`, `getLargeUpdateCount()` and four-argument `setObject` were
+unsupported. The worker uses JDBC no-argument getMoreResults (which also closes
+the current result), a reported int update count fallback and typed three-argument
+setObject only for non-decimal scalars without scale/length. Decimal scale is never
+silently dropped. Unnamed NULL uses standard two-argument setNull. Existing
+PostgreSQL/SQLite real suites are rerun after these common-path changes.
+
+During the common regression run, SQLite's pre-execution interrupt was lost
+under host load and the explicit cancel ended as a 30second timeout. This was a
+development defect, not a reason to weaken the test. The SQLite timer now
+reasserts pending cancel/deadline intent every25ms only while the same operation
+is active; finish and timer cancellation keep later queries isolated. Twelve
+immediate-cancel/next-query cycles supplement the existing25late-cancel races.
