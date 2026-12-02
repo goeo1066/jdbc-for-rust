@@ -1,0 +1,775 @@
+use crate::*;
+use serde_json::{Value as Json, json};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+type Reply = std::result::Result<Json, Error>;
+struct Shared {
+    child: Mutex<Child>,
+    writer: Mutex<Option<SyncSender<Vec<u8>>>>,
+    pending: Mutex<HashMap<String, SyncSender<Reply>>>,
+    state: Mutex<SessionState>,
+    next: AtomicU64,
+    active: AtomicU64,
+    max_frame: usize,
+    timeout: Duration,
+    shutdown_timeout: Duration,
+    secrets: Vec<String>,
+}
+impl Shared {
+    fn redact(&self, text: &str) -> String {
+        self.secrets
+            .iter()
+            .filter(|s| !s.is_empty())
+            .fold(text.to_owned(), |s, secret| s.replace(secret, "[REDACTED]"))
+    }
+    fn failure(&self, kind: ErrorKind, message: &str, known: bool) -> Error {
+        if kind == ErrorKind::Protocol {
+            let _ = self.force_close();
+        }
+        Error {
+            kind,
+            message: self.redact(message),
+            operation_id: None,
+            sql_state: None,
+            vendor_code: None,
+            session_state: *self.state.lock().unwrap(),
+            outcome_known: known,
+        }
+    }
+    fn fail_all(&self, error: Error) {
+        for (_, tx) in self.pending.lock().unwrap().drain() {
+            let _ = tx.send(Err(error.clone()));
+        }
+    }
+    fn force_close(&self) -> Result<()> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.connection != ConnectionState::Closed {
+                state.connection = ConnectionState::Broken;
+                state.transaction = TransactionState::Unknown;
+            }
+        }
+        self.writer.lock().unwrap().take();
+        let mut child = self.child.lock().unwrap();
+        if child
+            .try_wait()
+            .map_err(|_| {
+                self.failure(ErrorKind::WorkerExited, "cannot inspect worker exit", false)
+            })?
+            .is_none()
+        {
+            child.kill().map_err(|_| {
+                self.failure(
+                    ErrorKind::WorkerExited,
+                    "cannot terminate JDBC worker",
+                    false,
+                )
+            })?;
+            let until = Instant::now() + self.shutdown_timeout;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                    _ => {
+                        return Err(self.failure(
+                            ErrorKind::Timeout,
+                            "worker did not exit within shutdown deadline",
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+        drop(child);
+        self.fail_all(self.failure(
+            ErrorKind::WorkerExited,
+            "JDBC worker exited; operation outcome may be unknown",
+            false,
+        ));
+        Ok(())
+    }
+    fn request(&self, op: &str, body: Json, timeout: Duration) -> Result<Json> {
+        let state = *self.state.lock().unwrap();
+        if matches!(
+            state.connection,
+            ConnectionState::Broken | ConnectionState::Closed
+        ) {
+            return Err(self.failure(ErrorKind::Closed, "JDBC session is not connected", true));
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let active = matches!(op, "execute" | "fetch" | "metadata");
+        if active {
+            self.active.store(id, Ordering::Release);
+        }
+        let key = id.to_string();
+        let payload = serde_json::to_vec(&json!({"version":1,"id":key,"op":op,"body":body}))
+            .map_err(|_| self.failure(ErrorKind::Protocol, "cannot encode request", true))?;
+        if payload.len() > self.max_frame {
+            self.active
+                .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .ok();
+            return Err(self.failure(
+                ErrorKind::InvalidArgument,
+                "request exceeds frame byte limit",
+                true,
+            ));
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.pending.lock().unwrap().insert(key.clone(), tx);
+        if active {
+            self.state.lock().unwrap().connection = ConnectionState::Busy;
+        }
+        let sent = self
+            .writer
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|writer| writer.try_send(payload).is_ok());
+        if !sent {
+            *self.state.lock().unwrap() = state;
+            self.pending.lock().unwrap().remove(&key);
+            self.active
+                .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .ok();
+            return Err(self.failure(ErrorKind::Busy, "worker request queue unavailable", true));
+        }
+        let response = match rx.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&key);
+                let _ = self.force_close();
+                Err(self.failure(
+                    ErrorKind::Timeout,
+                    "JDBC worker exceeded request deadline; reconnect required",
+                    false,
+                ))
+            }
+        };
+        self.active
+            .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
+            .ok();
+        let response = response?;
+        if response.get("ok").and_then(Json::as_bool) != Some(true) {
+            let wire = response.get("error").ok_or_else(|| {
+                self.failure(
+                    ErrorKind::Protocol,
+                    "worker error response missing error",
+                    false,
+                )
+            })?;
+            let mut error: Error = serde_json::from_value(wire.clone()).map_err(|_| {
+                self.failure(ErrorKind::Protocol, "invalid worker error schema", false)
+            })?;
+            error.message = self.redact(&error.message);
+            error.operation_id = Some(key);
+            error.session_state = *self.state.lock().unwrap();
+            return Err(error);
+        }
+        Ok(response.get("body").cloned().unwrap_or(json!({})))
+    }
+}
+/// A blocking JDBC session. Use on a background thread, not the UI event loop.
+pub struct Session {
+    shared: Arc<Shared>,
+    generation: u64,
+    capabilities: Capabilities,
+    active_result: Option<(ResultId, u32)>,
+    max_frame: usize,
+}
+/// Independent control path; a cancellation request is not cancellation completion.
+#[derive(Clone)]
+pub struct CancelHandle {
+    shared: Arc<Shared>,
+}
+impl CancelHandle {
+    pub fn cancel(&self) -> Result<CancelReceipt> {
+        let active = self.shared.active.load(Ordering::Acquire);
+        if active == 0 {
+            return Ok(CancelReceipt {
+                operation_id: None,
+                status: CancelStatus::AlreadyFinished,
+            });
+        }
+        let result = self.shared.request(
+            "cancel",
+            json!({"target_id":active.to_string()}),
+            self.shared.shutdown_timeout,
+        )?;
+        serde_json::from_value(result).map_err(|_| {
+            self.shared
+                .failure(ErrorKind::Protocol, "invalid cancellation response", false)
+        })
+    }
+    /// Terminate and reap the worker without waiting for its JDBC executor.
+    pub fn force_close(&self) -> Result<()> {
+        self.shared.force_close()
+    }
+}
+impl Session {
+    pub fn connect(
+        runtime: RuntimeConfig,
+        driver: DriverConfig,
+        options: ConnectOptions,
+    ) -> Result<Self> {
+        if runtime.max_frame_bytes < 4096
+            || runtime.max_frame_bytes > 64 * 1024 * 1024
+            || runtime.max_heap_mb < 32
+            || runtime.max_heap_mb > 4096
+            || runtime.startup_timeout.is_zero()
+            || runtime.request_timeout.is_zero()
+            || runtime.shutdown_timeout.is_zero()
+            || options.connect_timeout.is_zero()
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidArgument,
+                "invalid runtime memory or timeout settings",
+            ));
+        }
+        if driver.jars.is_empty()
+            || driver.class_name.is_empty()
+            || driver.jars.iter().any(|p| !p.is_file())
+            || !runtime.worker_jar.is_file()
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidArgument,
+                "worker/driver JAR missing or driver class empty",
+            ));
+        }
+        if !options.url.starts_with("jdbc:postgresql:") {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "only PostgreSQL has a validated SQL dialect adapter",
+            ));
+        }
+        let mut command = Command::new(&runtime.java_path);
+        command
+            .arg(format!("-Xmx{}m", runtime.max_heap_mb))
+            .arg("-Djava.awt.headless=true")
+            .arg("-jar")
+            .arg(&runtime.worker_jar)
+            .arg(runtime.max_frame_bytes.to_string());
+        // Inherited environment may contain test or application credentials.
+        command.env_clear();
+        for key in [
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "HOME",
+            "USERPROFILE",
+            "LANG",
+            "LC_ALL",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|_| {
+            Error::new(
+                ErrorKind::WorkerExited,
+                "cannot launch configured Java worker",
+            )
+        })?;
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (writer_tx, writer_rx) = mpsc::sync_channel::<Vec<u8>>(4);
+        let mut secrets: Vec<String> = options
+            .properties
+            .values()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect();
+        secrets.push(options.url.clone());
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let shared = Arc::new(Shared {
+            child: Mutex::new(child),
+            writer: Mutex::new(Some(writer_tx)),
+            pending: Mutex::new(HashMap::new()),
+            state: Mutex::new(SessionState {
+                connection: ConnectionState::Ready,
+                transaction: TransactionState::Unknown,
+            }),
+            next: AtomicU64::new(1),
+            active: AtomicU64::new(0),
+            max_frame: runtime.max_frame_bytes,
+            timeout: runtime.request_timeout,
+            shutdown_timeout: runtime.shutdown_timeout,
+            secrets,
+        });
+        let weak = Arc::downgrade(&shared);
+        thread::spawn(move || {
+            while let Ok(payload) = writer_rx.recv() {
+                if stdin
+                    .write_all(&(payload.len() as u32).to_be_bytes())
+                    .and_then(|_| stdin.write_all(&payload))
+                    .and_then(|_| stdin.flush())
+                    .is_err()
+                {
+                    if let Some(shared) = weak.upgrade() {
+                        let _ = shared.force_close();
+                    }
+                    break;
+                }
+            }
+        });
+        let (hello_tx, hello_rx) = mpsc::sync_channel(1);
+        let reader = Arc::clone(&shared);
+        thread::spawn(move || {
+            let mut first = true;
+            loop {
+                let response = read_frame(&mut stdout, reader.max_frame);
+                match response {
+                    Ok(value) if first => {
+                        first = false;
+                        if hello_tx.send(Ok(value)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(value) => {
+                        let id = value.get("id").and_then(Json::as_str).map(str::to_owned);
+                        if value.get("version").and_then(Json::as_u64) != Some(1) || id.is_none() {
+                            let _ = reader.force_close();
+                            break;
+                        }
+                        if let Some(state) = value
+                            .get("session_state")
+                            .and_then(|v| serde_json::from_value::<SessionState>(v.clone()).ok())
+                        {
+                            let mut current = reader.state.lock().unwrap();
+                            if current.connection != ConnectionState::Broken {
+                                *current = state;
+                            }
+                        } else {
+                            let _ = reader.force_close();
+                            break;
+                        }
+                        let tx = reader.pending.lock().unwrap().remove(id.as_ref().unwrap());
+                        if let Some(tx) = tx {
+                            let _ = tx.send(Ok(value));
+                        } else {
+                            let _ = reader.force_close();
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        if first {
+                            let _ = hello_tx.send(Err(Error::new(
+                                ErrorKind::Protocol,
+                                "worker handshake unavailable",
+                            )));
+                        }
+                        let _ = reader.force_close();
+                        break;
+                    }
+                }
+            }
+        });
+        let hello = match hello_rx.recv_timeout(runtime.startup_timeout) {
+            Ok(Ok(v)) => v,
+            _ => {
+                let _ = shared.force_close();
+                return Err(shared.failure(
+                    ErrorKind::Timeout,
+                    "Java worker handshake deadline exceeded",
+                    true,
+                ));
+            }
+        };
+        if hello.get("version").and_then(Json::as_u64) != Some(1)
+            || hello.get("kind").and_then(Json::as_str) != Some("hello")
+        {
+            let _ = shared.force_close();
+            return Err(shared.failure(
+                ErrorKind::Protocol,
+                "unsupported JDBC worker protocol",
+                true,
+            ));
+        }
+        let mut session = Self {
+            shared,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            capabilities: Capabilities::default(),
+            active_result: None,
+            max_frame: runtime.max_frame_bytes,
+        };
+        let jars: Vec<_> = driver
+            .jars
+            .iter()
+            .map(|p| p.canonicalize().map(|p| p.to_string_lossy().into_owned()))
+            .collect::<std::io::Result<_>>()
+            .map_err(|_| {
+                Error::new(ErrorKind::InvalidArgument, "driver path cannot be resolved")
+            })?;
+        let response=session.shared.request("connect",json!({"driver_jars":jars,"driver_class":driver.class_name,"url":options.url,"properties":options.properties,"connect_timeout_ms":duration_ms(options.connect_timeout)?}),options.connect_timeout)?;
+        session.capabilities =
+            serde_json::from_value(response.get("capabilities").cloned().unwrap_or(json!({})))
+                .map_err(|_| {
+                    session.shared.failure(
+                        ErrorKind::Protocol,
+                        "invalid connection capabilities",
+                        false,
+                    )
+                })?;
+        Ok(session)
+    }
+    fn options(&self, options: &ExecuteOptions) -> Result<Json> {
+        if options.page_rows == 0
+            || options.page_rows > 1000
+            || options.row_limit == 0
+            || options.row_limit > i32::MAX as u64 - 1
+            || options.fetch_size == 0
+            || options.fetch_size > 10_000
+            || options.max_cell_bytes == 0
+            || options.max_cell_bytes > options.max_page_bytes
+            || options.max_page_bytes + 4096 > self.max_frame
+        {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "invalid page, cell, row or frame budget",
+                true,
+            ));
+        }
+        Ok(
+            json!({"page_rows":options.page_rows,"row_limit":options.row_limit,"fetch_size":options.fetch_size,"query_timeout_ms":duration_ms(options.query_timeout)?,"max_cell_bytes":options.max_cell_bytes,"max_page_bytes":options.max_page_bytes}),
+        )
+    }
+    pub fn execute(
+        &mut self,
+        sql: &str,
+        parameters: &[Parameter],
+        options: ExecuteOptions,
+    ) -> Result<QueryResult> {
+        validate_single_statement(sql).map_err(|mut error| {
+            error.session_state = self.state();
+            error
+        })?;
+        if self.active_result.is_some() {
+            return Err(self.shared.failure(
+                ErrorKind::Busy,
+                "close the active result before executing another operation",
+                true,
+            ));
+        }
+        for (i, p) in parameters.iter().enumerate() {
+            if p.index != i as u32 + 1 {
+                return Err(self.shared.failure(
+                    ErrorKind::InvalidArgument,
+                    "parameters must be contiguous and 1-based",
+                    true,
+                ));
+            }
+        }
+        let mut body = self.options(&options)?;
+        body["sql"] = json!(sql);
+        body["parameters"] = serde_json::to_value(parameters).map_err(|_| {
+            self.shared
+                .failure(ErrorKind::InvalidArgument, "invalid parameters", true)
+        })?;
+        let response = self.shared.request("execute", body, self.shared.timeout)?;
+        self.query_result(response, options.page_rows)
+    }
+    fn query_result(&mut self, response: Json, page_rows: u32) -> Result<QueryResult> {
+        match response.get("kind").and_then(Json::as_str) {
+            Some("update") => Ok(QueryResult::Update {
+                affected: response.get("affected").and_then(Json::as_u64),
+            }),
+            Some("rows") => {
+                let token = response
+                    .get("result_id")
+                    .and_then(Json::as_str)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        self.shared
+                            .failure(ErrorKind::Protocol, "invalid result ID", false)
+                    })?;
+                let result_id = ResultId {
+                    generation: self.generation,
+                    token,
+                };
+                let columns: Vec<Column> = serde_json::from_value(response["columns"].clone())
+                    .map_err(|_| {
+                        self.shared
+                            .failure(ErrorKind::Protocol, "invalid column metadata", false)
+                    })?;
+                let page: Page =
+                    serde_json::from_value(response["page"].clone()).map_err(|_| {
+                        self.shared
+                            .failure(ErrorKind::Protocol, "invalid result page", false)
+                    })?;
+                if page.rows.iter().any(|r| r.len() != columns.len()) {
+                    return Err(self.shared.failure(
+                        ErrorKind::Protocol,
+                        "row and column metadata length mismatch",
+                        false,
+                    ));
+                }
+                if page.has_more {
+                    self.active_result = Some((result_id, page_rows));
+                }
+                Ok(QueryResult::Rows {
+                    result_id,
+                    columns,
+                    page,
+                })
+            }
+            _ => Err(self
+                .shared
+                .failure(ErrorKind::Protocol, "unknown query result kind", false)),
+        }
+    }
+    pub fn fetch(&mut self, result: ResultId, page_rows: u32) -> Result<Page> {
+        if result.generation != self.generation || self.active_result.map(|r| r.0) != Some(result) {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "result does not belong to this active session",
+                true,
+            ));
+        }
+        if page_rows == 0 || page_rows > self.active_result.unwrap().1 {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "fetch page exceeds initial page row budget",
+                true,
+            ));
+        }
+        let response = self.shared.request(
+            "fetch",
+            json!({"result_id":result.token.to_string(),"page_rows":page_rows}),
+            self.shared.timeout,
+        );
+        match response {
+            Ok(response) => {
+                let page: Page = serde_json::from_value(response).map_err(|_| {
+                    self.shared
+                        .failure(ErrorKind::Protocol, "invalid fetched page", false)
+                })?;
+                if !page.has_more {
+                    self.active_result = None;
+                }
+                Ok(page)
+            }
+            Err(error) => {
+                self.active_result = None;
+                Err(error)
+            }
+        }
+    }
+    pub fn close_result(&mut self, result: ResultId) -> Result<()> {
+        if result.generation != self.generation {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "foreign result handle",
+                true,
+            ));
+        }
+        if let Some((active, _)) = self.active_result {
+            if active != result {
+                return Err(self.shared.failure(
+                    ErrorKind::InvalidArgument,
+                    "stale result handle",
+                    true,
+                ));
+            }
+            self.shared.request(
+                "close_result",
+                json!({"result_id":result.token.to_string()}),
+                self.shared.timeout,
+            )?;
+            self.active_result = None;
+        }
+        Ok(())
+    }
+    pub fn metadata(
+        &mut self,
+        request: MetadataRequest,
+        options: ExecuteOptions,
+    ) -> Result<QueryResult> {
+        if self.active_result.is_some() {
+            return Err(self.shared.failure(
+                ErrorKind::Busy,
+                "close the active result before metadata",
+                true,
+            ));
+        }
+        let mut body = self.options(&options)?;
+        body["request"] = serde_json::to_value(request).unwrap();
+        let response = self.shared.request("metadata", body, self.shared.timeout)?;
+        self.query_result(response, options.page_rows)
+    }
+    fn transaction(&mut self, op: &str, body: Json) -> Result<()> {
+        if self.active_result.is_some() {
+            return Err(self.shared.failure(
+                ErrorKind::Busy,
+                "close the active result before changing transaction state",
+                true,
+            ));
+        }
+        self.shared.request(op, body, self.shared.timeout)?;
+        Ok(())
+    }
+    pub fn set_auto_commit(&mut self, enabled: bool) -> Result<()> {
+        self.transaction("set_auto_commit", json!({"enabled":enabled}))
+    }
+    pub fn commit(&mut self) -> Result<()> {
+        self.transaction("commit", json!({}))
+    }
+    pub fn rollback(&mut self) -> Result<()> {
+        self.transaction("rollback", json!({}))
+    }
+    pub fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+    pub fn state(&self) -> SessionState {
+        *self.shared.state.lock().unwrap()
+    }
+    pub fn cancellation_handle(&self) -> CancelHandle {
+        CancelHandle {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+    pub fn close(&mut self, policy: ClosePolicy) -> Result<()> {
+        if self.state().connection == ConnectionState::Closed {
+            return Ok(());
+        }
+        if self.state().connection == ConnectionState::Broken {
+            return self.shared.force_close();
+        }
+        self.shared.request("close",json!({"policy":match policy{ClosePolicy::RollbackPending=>"rollback_pending",ClosePolicy::RejectIfPending=>"reject_if_pending"}}),self.shared.shutdown_timeout)?;
+        self.active_result = None;
+        self.shared.force_close()
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.state().connection == ConnectionState::Ready {
+            if self.close(ClosePolicy::RollbackPending).is_err() {
+                let _ = self.shared.force_close();
+            }
+        } else {
+            let _ = self.shared.force_close();
+        }
+    }
+}
+fn duration_ms(duration: Duration) -> Result<u64> {
+    u64::try_from(duration.as_millis())
+        .map_err(|_| Error::new(ErrorKind::InvalidArgument, "timeout too large"))
+}
+fn read_frame(reader: &mut impl Read, max: usize) -> std::io::Result<Json> {
+    let mut header = [0u8; 4];
+    reader.read_exact(&mut header)?;
+    let length = u32::from_be_bytes(header) as usize;
+    if length == 0 || length > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid frame length",
+        ));
+    }
+    let mut payload = vec![0; length];
+    reader.read_exact(&mut payload)?;
+    serde_json::from_slice(&payload)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSON frame"))
+}
+pub fn validate_single_statement(sql: &str) -> Result<()> {
+    use sqlparser::ast::Statement;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let dialect = sqlparser::dialect::PostgreSqlDialect {};
+    let tokens = Tokenizer::new(&dialect, sql)
+        .tokenize()
+        .map_err(|_| Error::new(ErrorKind::UnsupportedSqlSyntax, "SQL tokenization failed"))?;
+    // JDBC uses ? binds and ?? to escape PostgreSQL question-mark operators.
+    // Adapt validation tokens only; execute original SQL verbatim.
+    let mut adapted = Vec::with_capacity(tokens.len());
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        if token == Token::Question {
+            if matches!(
+                tokens.peek(),
+                Some(Token::Question | Token::QuestionAnd | Token::QuestionPipe)
+            ) {
+                adapted.push(tokens.next().unwrap());
+            } else {
+                adapted.push(Token::Placeholder("?".into()));
+            }
+        } else {
+            adapted.push(token);
+        }
+    }
+    let statements = sqlparser::parser::Parser::new(&dialect)
+        .with_tokens(adapted)
+        .parse_statements()
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::UnsupportedSqlSyntax,
+                "SQL is not supported by the PostgreSQL statement parser",
+            )
+        })?;
+    if statements.len() != 1 {
+        return Err(Error::new(
+            ErrorKind::InvalidArgument,
+            "exactly one SQL statement is required",
+        ));
+    }
+    if matches!(
+        &statements[0],
+        Statement::Call(_)
+            | Statement::Copy { .. }
+            | Statement::StartTransaction { .. }
+            | Statement::Commit { .. }
+            | Statement::Rollback { .. }
+            | Statement::Set(sqlparser::ast::Set::SetTransaction { .. })
+    ) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "use transaction APIs; CALL and COPY are not supported",
+        ));
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sql_boundary() {
+        assert!(validate_single_statement("SELECT ';' /* ; */").is_ok());
+        assert!(validate_single_statement("SELECT $$a;b$$").is_ok());
+        assert!(validate_single_statement("SELECT 1; SELECT 2").is_err());
+        assert!(validate_single_statement("BEGIN").is_err());
+        assert!(validate_single_statement("SELECT ?::text, ?::numeric").is_ok());
+        assert!(validate_single_statement("SELECT '{}'::jsonb ?? 'key'").is_ok());
+    }
+    #[test]
+    fn invalid_frame() {
+        assert!(read_frame(&mut &[0, 0, 0, 0][..], 10).is_err());
+        assert!(read_frame(&mut &[0, 0, 0, 11][..], 10).is_err());
+        assert!(read_frame(&mut &[0, 0, 0, 1, 0xff][..], 10).is_err());
+    }
+    #[test]
+    fn lossless_codec() {
+        let values = [
+            Value::Int64(i64::MAX),
+            Value::Decimal("123456789012345678901234567890.12300".into()),
+            Value::Null,
+            Value::Bytes(vec![0, 255]),
+            Value::Text("한글😀".into()),
+        ];
+        for value in values {
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), value);
+        }
+    }
+}
