@@ -165,7 +165,7 @@ job state: Queued/Running → CancelRequested → Succeeded/Failed/Cancelled/Unk
 
 `Statement.cancel`은 DB/driver 지원에 달려 있고 별도 thread에서 호출 가능하도록 설계한다. 일반 execute lock에 가로막히지 않는다. driver가 unsupported를 반환하면 능력 상태와 오류를 전달한다. cancel 후 SQLState와 driver 결과에 따라 작업이 취소되었는지 판정한다. 취소 요청 뒤 DML이 성공할 수 있으므로 무조건 Cancelled로 덮어쓰지 않는다. [Statement API](https://docs.oracle.com/en/java/javase/17/docs/api/java.sql/java/sql/Statement.html)
 
-시간 제한은 startup, connect, query, request/IPC, shutdown으로 분리한다. query timeout은 JDBC setQueryTimeout과 외부 watchdog을 함께 사용할 수 있으나 단위 반올림과 0 의미를 명시한다. 외부 deadline 도달 시 cancel→grace→worker kill→wait 순서다. worker 강제 종료 후 세션은 Broken이며 자동 복구하지 않는다. close/cancel timeout 중에도 UI 이벤트 루프는 block하지 않는다.
+시간 제한은 startup, connect, query, request/IPC, shutdown으로 분리한다. query timeout은 JDBC setQueryTimeout과 외부 watchdog을 함께 사용할 수 있으나 단위 반올림과 0 의미를 명시한다. 외부 request deadline 도달 시 worker kill→wait로 강제 회수한다. 사용자 cancel은 별도 제어 경로이며 watchdog이 graceful cancel을 시도했다고 표시하지 않는다. worker 강제 종료 후 세션은 Broken이며 자동 복구하지 않는다. close/cancel timeout 중에도 UI 이벤트 루프는 block하지 않는다.
 
 강제 종료는 DB transaction이 반드시 즉시 rollback됐다는 증거가 아니다. DB가 연결 종료를 인식하기 전까지 지연될 수 있고, auto-commit DML은 이미 반영됐을 수 있다. UnknownOutcome/RequiresReconnect를 명시하고 사용자가 별도 세션에서 확인하도록 한다.
 
@@ -220,3 +220,29 @@ worker는 DB product name을 확인한 후 vendor별 옵션을 적용한다. Pos
 SQLite Xerial driver는 native library를 JAR에서 추출하므로 두 target의 native 포함 여부와 writable temporary directory를 검증한다. 프로세스 격리는 네이티브 driver crash에도 UI가 종료되지 않는 경계다. driver가 보고하는 JDBC INTEGER와 실제 64-bit SQLite integer 값의 차이를 처리하여 i64가 i32로 잘리지 않게 한다. BLOB/CLOB은 제한된 stream으로 읽는다. 저장된 REAL과 TEXT를 동일 Decimal로 위장하지 않는다.
 
 Oracle/Generic metadata capability는 driver metadata 결과와 실제 테스트를 구분한다. driver가 connection을 열 수 있다는 사실만으로 해당 DB의 모든 기능을 Supported로 바꾸지 않는다. 지원표는 product·server major·JAR SHA·JRE·OS·기능의 교차 조합이며 PostgreSQL10..최신도 각 major 행으로 관리한다.
+
+## 17. Neo4j JDBC 검증 설계 — 기준선 0.3
+
+첫 경로는 기존 Generic SQL grammar와 `org.neo4j.jdbc.Neo4jDriver`를 그대로 사용하고 연결 property `enableSQLTranslation=true`를 사용자가 명시한다. 공식 full-bundle만 SQL translator를 포함하므로 bundle 종류를 구별한다. URL `jdbc:neo4j://localhost:<port>/neo4j`와 credential stdin 전달, 기존 worker framing/page/cell/deadline/transaction 경계를 보존한다. JDBC driver의 setMaxRows/fetchSize/queryTimeout/metadata 구현 차이는 실제 결과로 판단한다. scalar JDBC 타입만 기존 Value에 매핑하며 복합 graph object를 문자열로 몰래 축소하지 않는다.
+
+native Cypher는 기존 execute의 single-SQL 정책을 약화하지 않는다. 구현 전 별도 query-language API 및 conservative grammar 범위를 메인에 제안한다. Cypher procedure·subquery·write keyword 차단을 단순 세미콜론 split이나 문자열 regex로 대신하지 않는다. 실제 안전한 subset을 증명하지 못하면 SQL translation 경로만 공개한다.
+
+Oracle 검증은 JDBC_TEST_ORACLE_* 환경을 사용하는 ignored test로 분리한다. SELECT FROM dual, 정확한 NUMBER 문자열·NULL·timestamp, metadata, 사용자 소유 disposable table과 두 연결의 commit/rollback 관찰이 목표다. DDL implicit commit은 테스트 setup/teardown에만 사용하며 제품 transaction guard 의미와 혼합하지 않는다.
+
+## 18. 두 플랫폼 IPC 장애 주입 검증
+
+테스트 전용 std Rust executable을 해당 host rustc로 빌드하고 실제 child process로 실행한다. Unix script/shebang 의존 및 cfg(unix) gate를 제거한다. production protocol/API에 테스트 플래그를 추가하지 않는다. Windows process handle signaled 상태 또는 PID 부재를 확인하여 kill 요청 성공만으로 회수 완료라 주장하지 않는다. force-close는 execute 수신 marker 이후 실행하여 실제 inflight 요청 종료를 증명한다. 모든 native 결과는 R02/R16/R21 증거 표에 기록한다.
+
+## 19. 문서형 scalar 표현
+
+PG OTHER 중 json/jsonb/uuid만 명시적 allowlist로 bounded character stream을 읽는다. metadata jdbc_type=OTHER와 type_name을 그대로 노출하고 값은 Text이다. JSON 문자열을 decode/re-encode하지 않으므로 client 변환으로 숫자 정밀도가 변하지 않는다. JSONB는 DB가 반환한 canonical representation이며 입력 lexical 원문과 같다고 보장하지 않는다. SQLite JSON은 TEXT storage와 동일 bounded stream 경로를 사용하며 JSONB blob과 혼동하지 않는다. SQL NULL은 Null, JSON literal null은 Text("null")이다. 셀 초과는 ValueTooLarge, pagebytes 초과는 다음 page로 분할하거나 단일 row조차 넘으면 오류로 처리한다.
+
+## 20. 단계5 상태·capability·metadata deadline 교정
+
+ManualFailed에서 execute/metadata/fetch/commit/set_auto_commit는 거부되며 상태는 유지된다. close(RollbackPending) 또는 명시rollback만 정리할 수 있다. SQLite가 일부 SQL오류 후 DB transaction을 계속 허용하더라도 bridge는 rollback-required 정책을 일관되게 적용한다.
+
+Oracle SQL은 기존 단일문장 AST를 재사용한다. Query/Insert/Update/Delete/Merge는 기존 수동active 상태를 유지한다. 그 외 Oracle statement는 private IPC implicit_commit_possible 플래그로 전달하여 JDBC prepare/execute 시도 전에 Unknown으로 바꾼다. 실패시도에도 앞선 DML이 commit됐을 수 있으므로 error.outcome_known=false로 표시한다. Unknown에서 autoCommit=true와 RejectIfPending close는 거부하며 명시commit/rollback 성공으로ManualIdle을 회복한다. rollback이 이전DDL의commit을 취소한다는 뜻은 아니다. 연결은 Ready일 수 있고 강제종료의Broken/Unknown과 구분한다. 서버 함수의 autonomous transaction 등 숨은 effect까지 정적SQL분류가 보증하지 않는다.
+
+Supported capability는 명시 adapter+driver가 제공하는 기능이며 모든버전/OS 검증인증이나현재연결정상보장이 아니다. 미식별driver의 supportsTransactions=true만으로Supported로승격하지 않는다. 버전별실증은COMPATIBILITY 별도표이다. streaming은PostgreSQL product와org.postgresql.Driver가일치하고 명시manual모드에서만Supported로갱신되며 AutoCommit/SQLite/generic은Unknown이다. 실제사용에는Ready와ManualIdle/Active, forward-only/positivefetchsize/singleSQL조건이필요하다.
+
+metadata query_timeout>0은 min(query_timeout,request_timeout)의 요청전체supervisor기한이다. JDBC metadata호출은ResultSet이반환될때까지 Statement를노출하지않을수있으므로 시간이초과되면kill/reap후Timeout, Broken, Unknown transaction, outcome_known=false를반환한다. query_timeout=0은request_timeout만적용한다. 이는 정상JDBC metadata예외의SQLState/vendorcode보존과별개다. row/cell/pagecaps는반환된결과에계속적용한다.

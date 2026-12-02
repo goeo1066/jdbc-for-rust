@@ -1,78 +1,106 @@
 //! Transport-only fault fixtures. These do not count as JDBC support evidence.
-#![cfg(unix)]
 use jdbc_for_rust::*;
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+// Compile a native std-only executable once, with no Java/Python/shell dependency.
+// The normal RuntimeConfig executable path is used; production API is unchanged.
+fn fixture_binary() -> &'static PathBuf {
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("jdbc-native-fixture-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let executable = root.join(format!("fault-worker{}", std::env::consts::EXE_SUFFIX));
+        let result = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .arg("--edition=2024")
+            .arg("--crate-name=jdbc_fault_worker")
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fault_worker.rs"))
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "fixture compilation failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        executable
+    })
+}
+#[cfg(unix)]
+fn assert_process_exited(pid: u32) {
+    let status = Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success(), "fixture worker was not reaped");
+}
+#[cfg(windows)]
+fn assert_process_exited(pid: u32) {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    // A signaled process handle proves termination; an absent PID also proves it.
+    // Access denied or an unsignaled process is a failure, never treated as cleanup.
+    unsafe {
+        let handle = OpenProcess(0x00100000, 0, pid); // SYNCHRONIZE
+        if handle.is_null() {
+            assert_eq!(GetLastError(), 87, "cannot inspect fixture process");
+            return;
+        }
+        let state = WaitForSingleObject(handle, 0);
+        assert_ne!(CloseHandle(handle), 0);
+        assert_eq!(state, 0, "fixture process is still alive"); // WAIT_OBJECT_0
+    }
+}
 struct Fixture {
     dir: PathBuf,
     script: PathBuf,
 }
 impl Fixture {
     fn new(mode: &str) -> Self {
+        fixture_binary();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "jdbc-worker-fixture-{}-{}",
+            "jdbc worker fixture 한글-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&dir).unwrap();
-        let script = dir.join("fake-java");
-        let code=r#"#!/usr/bin/env python3
-import json,sys,struct,time,os
-from pathlib import Path
-mode=MODE
-Path(__file__).with_name('pid').write_text(str(os.getpid()))
-def send(v):
- b=json.dumps(v).encode();sys.stdout.buffer.write(struct.pack('>I',len(b))+b);sys.stdout.buffer.flush()
-def read():
- h=sys.stdin.buffer.read(4)
- if len(h)!=4:sys.exit(0)
- return json.loads(sys.stdin.buffer.read(struct.unpack('>I',h)[0]))
-def response(r,body):
- send({'version':1,'id':r['id'],'ok':True,'body':body,'session_state':{'connection':'ready','transaction':'auto_commit'}})
-if mode=='handshake_hang':time.sleep(10)
-send({'version':2 if mode=='bad_version' else 1,'kind':'hello','max_frame_bytes':16777216 if mode=='bad_frame_limit' else 8388608})
-r=read()
-caps={k:'unknown' for k in ['transactions','cancellation','query_timeout','metadata_catalogs','metadata_schemas','metadata_tables','metadata_columns','metadata_primary_keys','streaming','tls_verified']}
-response(r,{'capabilities':caps})
-r=read()
-if mode=='execute_hang':time.sleep(10)
-elif mode=='oversize':sys.stdout.buffer.write(struct.pack('>I',100000000));sys.stdout.buffer.flush();time.sleep(10)
-elif mode=='duplicate':
- b=('{"version":1,"id":"'+r['id']+'","id":"99"}').encode();sys.stdout.buffer.write(struct.pack('>I',len(b))+b);sys.stdout.buffer.flush();time.sleep(10)
-elif mode=='wrong_id':r['id']='999';response(r,{})
-elif mode.startswith('bad_fetch'):
- column={'ordinal':1,'name':'value','label':'value','jdbc_type':4,'type_name':'int4','nullable':False,'precision':10,'scale':0}
- response(r,{'kind':'rows','result_id':'1','columns':[column],'page':{'rows':[[{'type':'i32','value':1}]],'has_more':True,'limit_reached':False,'rows_read':1}})
- r=read();page={'rows':[[{'type':'i32','value':2}]],'has_more':False,'limit_reached':False,'rows_read':2}
- if mode=='bad_fetch_width':page['rows']=[[]]
- if mode=='bad_fetch_count':page['rows']*=2;page['rows_read']=3
- if mode=='bad_fetch_progress':page['rows_read']=1
- if mode=='bad_fetch_limit':page['limit_reached']=True
- response(r,page)
-elif mode=='bad_page':response(r,{'kind':'rows','result_id':'1','columns':[],'page':{'rows':[[{'type':'i32','value':1}]],'has_more':False,'limit_reached':False,'rows_read':1}})
-else:response(r,{'kind':'update','affected':0})
-time.sleep(10)
-"#.replace("MODE",&format!("{mode:?}"));
-        fs::write(&script, code).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = dir.join("fixture.mode");
+        fs::write(&script, mode).unwrap();
         Self { dir, script }
     }
     fn connect(&self) -> Result<Session> {
         Session::connect(
             RuntimeConfig {
-                java_path: self.script.clone(),
+                java_path: fixture_binary().clone(),
                 worker_jar: self.script.clone(),
                 startup_timeout: Duration::from_secs(1),
-                request_timeout: Duration::from_millis(200),
+                request_timeout: if fs::read_to_string(&self.script).unwrap() == "force_close" {
+                    Duration::from_secs(10)
+                } else {
+                    Duration::from_millis(200)
+                },
                 shutdown_timeout: Duration::from_secs(1),
                 ..RuntimeConfig::default()
             },
@@ -88,14 +116,11 @@ time.sleep(10)
         )
     }
     fn assert_reaped(&self) {
-        let pid = fs::read_to_string(self.dir.join("pid")).unwrap();
-        let status = Command::new("/bin/kill")
-            .args(["-0", pid.trim()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
+        let pid: u32 = fs::read_to_string(self.script.with_extension("pid"))
+            .unwrap()
+            .parse()
             .unwrap();
-        assert!(!status.success(), "fixture worker was not reaped");
+        assert_process_exited(pid);
     }
 }
 impl Drop for Fixture {
@@ -206,5 +231,31 @@ fn oversized_inputs_and_overflowing_options_do_not_change_state() {
     );
     assert_eq!(s.state().connection, ConnectionState::Ready);
     s.cancellation_handle().force_close().unwrap();
+    fixture.assert_reaped();
+}
+
+#[test]
+fn force_close_interrupts_inflight_request_and_reaps_child() {
+    let fixture = Fixture::new("force_close");
+    let mut session = fixture.connect().unwrap();
+    let cancel = session.cancellation_handle();
+    let thread = std::thread::spawn(move || {
+        let result = session.execute("SELECT 1", &[], ExecuteOptions::default());
+        (session, result)
+    });
+    let waiting = Instant::now();
+    while !fixture.script.with_extension("request").exists() {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(3),
+            "fixture did not receive execute"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = Instant::now();
+    cancel.force_close().unwrap();
+    let (session, result) = thread.join().unwrap();
+    assert!(result.is_err());
+    assert_eq!(session.state().connection, ConnectionState::Broken);
+    assert!(started.elapsed() < Duration::from_secs(3));
     fixture.assert_reaped();
 }

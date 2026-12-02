@@ -16,11 +16,16 @@ Host: macOS aarch64, Rust 1.98.1. Current repeat tests use Temurin
 | PostgreSQL 10–18 | Planned matrix | Pending each server major | Pending | Pending | Pending | Pending | Pending |
 | Oracle 19c / selected Thin JAR | Grammar/transport available, server untested | Pending | Pending | Pending | Pending | Pending TCPS | Pending |
 | Oracle 26ai / selected Thin JAR | Grammar/transport available, server untested | Pending | Pending | Pending | Pending | Pending TCPS | Pending |
+| Neo4j Community5.26.0 / official full-bundle6.15.1 | PASS opt-in SQL translation and scalar bind | PASS i64 maximum/Text/NULL | PASS independent observer | PASS Tables | Cancel unsupported in driver; deadline pending | Pending | Pending |
 | Other JDBC / NoSQL / GraphDB | Experimental registration/connection | Unknown | Unknown | Unknown | Unknown | Unknown | Unknown |
 
 PostgreSQL scalar coverage: SQL NULL, empty text, Korean/emoji, i64 min/max,
 38+ significant decimal digits/scale, boolean, date, time, timestamp,
-timestamp-with-timezone and binary bytes. SQLState/vendor code are preserved.
+timestamp-with-timezone and binary bytes. JSON/JSONB/UUID are read as Text with
+original JDBC OTHER code1111 and type_name retained. JSON keeps lexical whitespace,
+duplicate keys and numeric digits; JSONB preserves the server's normalized output,
+not the original input spelling. JSON literal null is Text("null"), distinct from
+SQL NULL. SQLState/vendor code are preserved.
 SQLite NUMERIC/REAL affinity can change original decimal precision inside the DB;
 that is not reported as lossless arbitrary-precision Decimal support. TEXT keeps
 original decimal strings when callers choose that storage strategy.
@@ -30,12 +35,16 @@ parsing does not provide Cypher/Gremlin or every vendor query language. Supporte
 syntax remains bounded by the selected parser version. No automatic SQL retry is
 performed when a worker/connection is lost.
 
+Neo4j native Cypher and graph values are not part of this scalar SQL translation
+coverage. See [setup and constraints](NEO4J-AND-ORACLE-TESTING.md).
+
 ## Driver provenance
 
 | Artifact | SHA-256 | Distribution |
 |---|---|---|
 | pgJDBC 42.7.13 | `6e0e4cc2d8cae902084f8a2b18728b073a6fd9d1f87c9d8bff8f298c18185b93` | User-provided existing unmodified JAR; not committed |
 | Xerial SQLite JDBC 3.54.1.0 | `f8dce420a6016278497f4f0560f65602b9db858de141b541cf91a4644ebe4639` | Official Maven artifact, checksum verified; not committed |
+| Neo4j JDBC full-bundle6.15.1 | `ac5292a6e10341b34d2a6338a1cd36c4f8eba537303fa3b8df051ad3ec5cfadc` | Official Maven artifact; not committed or bundled |
 | Gson 2.15.0 | `96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d` | Worker dependency; build script pins checksum and copies Apache-2.0 license |
 
 ## Important execution differences
@@ -49,9 +58,18 @@ performed when a worker/connection is lost.
   object is handled before consulting `wasNull`.
 - SQLite JDBC's timer alone is not treated as a general CPU-query deadline.
   The worker schedules generation-checked `Statement.cancel` for execute/fetch,
+  reasserting pending cancellation because SQLite can reset a pre-execution interrupt,
   and the independent Rust watchdog remains the final liveness boundary.
 - A page cap checks whether another row exists without decoding that out-of-cap
   row. A large excluded cell cannot invalidate already permitted rows.
 - Result metadata and row values may differ for SQLite dynamic storage classes;
   value tags preserve the retrieved value, while column metadata preserves the
   driver's schema report.
+
+Document values retain the existing byte caps: JSON/JSONB page splitting and
+oversized-cell errors are tested, including successful reuse afterwards. No JSON
+number is parsed as f64. SQLite JSON stored as TEXT preserves the same lexical
+content; SQLite JSONB blobs are not decoded by this feature. PG unlisted OTHER
+(e.g. point) remains Unsupported rather than using object.toString(). Bounded
+character readers limit worker/IPC output, not a promise that every JDBC driver
+streams an individual cell internally without buffering it.

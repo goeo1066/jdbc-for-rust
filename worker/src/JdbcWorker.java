@@ -45,6 +45,7 @@ public final class JdbcWorker {
     volatile Statement statement;
     volatile boolean cancelled;
     volatile boolean timedOut;
+    volatile boolean implicitCommitPossible;
 
     Operation(String id) {
       this.id = id;
@@ -165,6 +166,8 @@ public final class JdbcWorker {
   static JsonObject dispatch(String op, JsonObject body, Operation operation) throws Exception {
     if (op.equals("connect")) return connect(body);
     if (connection == null || closed) throw new Problem("closed", "connection is closed");
+    if (tx.equals("manual_failed") && !Set.of("rollback", "close", "close_result").contains(op))
+      throw new Problem("invalid_argument", "rollback the failed transaction before continuing");
     return switch (op) {
       case "execute" -> execute(body, operation);
       case "fetch" -> {
@@ -292,14 +295,24 @@ public final class JdbcWorker {
             "metadata_primary_keys",
             "streaming",
             "tls_verified")) caps.addProperty(key, "unknown");
-    if (md != null) {
+    boolean postgres =
+        product.equals("PostgreSQL") && driverClass.getName().equals("org.postgresql.Driver");
+    boolean sqlite = product.equals("SQLite") && driverClass.getName().equals("org.sqlite.JDBC");
+    boolean knownAdapter =
+        postgres
+            || sqlite
+            || (product.equals("Oracle")
+                && driverClass.getName().equals("oracle.jdbc.OracleDriver"))
+            || (product.equals("Neo4j")
+                && driverClass.getName().equals("org.neo4j.jdbc.Neo4jDriver"));
+    if (md != null && knownAdapter) {
       try {
         caps.addProperty("transactions", md.supportsTransactions() ? "supported" : "unsupported");
       } catch (SQLFeatureNotSupportedException unsupported) {
       }
     }
     // These paths are implemented for PostgreSQL; compatibility tests define versions.
-    if (product.equals("PostgreSQL")) {
+    if (postgres) {
       for (String key :
           List.of(
               "cancellation",
@@ -308,18 +321,16 @@ public final class JdbcWorker {
               "metadata_schemas",
               "metadata_tables",
               "metadata_columns",
-              "metadata_primary_keys",
-              "streaming")) caps.addProperty(key, "supported");
+              "metadata_primary_keys")) caps.addProperty(key, "supported");
     }
-    if (product.equals("SQLite")) {
+    if (sqlite) {
       for (String key :
           List.of(
               "cancellation",
               "query_timeout",
               "metadata_tables",
               "metadata_columns",
-              "metadata_primary_keys",
-              "streaming")) caps.addProperty(key, "supported");
+              "metadata_primary_keys")) caps.addProperty(key, "supported");
     }
     String driverVersion = "", databaseVersion = "";
     if (md != null) {
@@ -333,6 +344,8 @@ public final class JdbcWorker {
       }
     }
     return object(
+        "streaming_eligible",
+        postgres,
         "auto_commit",
         autoCommit,
         "capabilities",
@@ -345,6 +358,13 @@ public final class JdbcWorker {
 
   static JsonObject execute(JsonObject body, Operation operation) throws Exception {
     noCursor();
+    if (product.equals("Oracle")
+        && (tx.startsWith("manual_") || tx.equals("unknown"))
+        && body.has("implicit_commit_possible")
+        && body.get("implicit_commit_possible").getAsBoolean()) {
+      tx = "unknown";
+      operation.implicitCommitPossible = true;
+    }
     // JDBC defaults to a forward-only, read-only cursor. Drivers choose holdability;
     // the session closes the cursor explicitly before any transaction boundary.
     PreparedStatement statement = connection.prepareStatement(string(body, "sql"));
@@ -371,9 +391,8 @@ public final class JdbcWorker {
         result.add("page", page(cursor, cursor.pageRows));
         return result;
       }
-      long count = statement.getLargeUpdateCount();
-      if (statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT)
-          || statement.getLargeUpdateCount() != -1)
+      long count = updateCount(statement);
+      if (statement.getMoreResults() || updateCount(statement) != -1)
         throw new Problem(
             "multiple_results_unsupported",
             "multiple JDBC results are unsupported; side effects may have occurred",
@@ -385,6 +404,17 @@ public final class JdbcWorker {
     }
   }
 
+  // JDBC's no-argument getMoreResults closes the current result and is more widely implemented.
+  // JDBC 4.2 large update counts are optional for older/graph drivers; the int API is exact
+  // over its reported range, and -1 remains "no update count".
+  static long updateCount(Statement statement) throws SQLException {
+    try {
+      return statement.getLargeUpdateCount();
+    } catch (SQLFeatureNotSupportedException | UnsupportedOperationException unsupported) {
+      return statement.getUpdateCount();
+    }
+  }
+
   static void bind(PreparedStatement statement, JsonObject parameter) throws Exception {
     int index = integer(parameter, "index", 1, Integer.MAX_VALUE),
         type = parameter.get("sql_type").getAsInt(),
@@ -393,7 +423,8 @@ public final class JdbcWorker {
     String tag = string(v, "type");
     if (tag.equals("null")) {
       String name = optional(parameter, "type_name");
-      statement.setNull(index, type, name);
+      if (name == null) statement.setNull(index, type);
+      else statement.setNull(index, type, name);
       return;
     }
     JsonElement p = v.get("value");
@@ -412,7 +443,14 @@ public final class JdbcWorker {
           case "timestamp_tz" -> OffsetDateTime.parse(p.getAsString());
           default -> throw new Problem("unsupported", "unsupported parameter type");
         };
-    statement.setObject(index, value, type, scale);
+    try {
+      statement.setObject(index, value, type, scale);
+    } catch (SQLFeatureNotSupportedException unsupported) {
+      // Preserve requested decimal scale and stream-length semantics. For an ordinary
+      // scalar with no scale/length, JDBC's three-argument overload carries the same type.
+      if (scale != 0 || tag.equals("decimal")) throw unsupported;
+      statement.setObject(index, value, type);
+    }
   }
 
   static double parseDouble(String v) {
@@ -516,8 +554,7 @@ public final class JdbcWorker {
       // Additional JDBC results must not disappear behind a successful first result.
       if (c.statement != null && !limited && c.checkMore) {
         c.rows.close();
-        if (c.statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT)
-            || c.statement.getLargeUpdateCount() != -1)
+        if (c.statement.getMoreResults() || updateCount(c.statement) != -1)
           throw new Problem(
               "multiple_results_unsupported",
               "multiple JDBC results are unsupported; side effects may have occurred",
@@ -693,19 +730,27 @@ public final class JdbcWorker {
   }
 
   static ScheduledFuture<?> deadline(Operation operation, long timeout) {
-    if (!product.equals("SQLite") || timeout == 0) return null;
-    return TIMERS.schedule(
+    if (!product.equals("SQLite")) return null;
+    long started = System.nanoTime();
+    // SQLite resets a pre-execution interrupt when its VM starts. Reassert cancellation
+    // only for this active generation until JDBC returns; never target the next query.
+    return TIMERS.scheduleWithFixedDelay(
         () -> {
           synchronized (operation) {
             if (ACTIVE.get() != operation) return;
-            operation.timedOut = true;
+            if (!operation.cancelled
+                && timeout > 0
+                && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= timeout)
+              operation.timedOut = true;
+            if (!operation.cancelled && !operation.timedOut) return;
             try {
               if (operation.statement != null) operation.statement.cancel();
             } catch (SQLException ignored) {
             }
           }
         },
-        timeout,
+        0,
+        25,
         TimeUnit.MILLISECONDS);
   }
 
@@ -790,7 +835,7 @@ public final class JdbcWorker {
     if (connection != null) {
       try {
         if (!connection.getAutoCommit()) {
-          if (error instanceof SQLException) tx = "manual_failed";
+          if (error instanceof SQLException && !tx.equals("unknown")) tx = "manual_failed";
         }
       } catch (Exception ignored) {
         tx = "unknown";
@@ -870,6 +915,7 @@ public final class JdbcWorker {
         else if (operation.cancelled && product.equals("SQLite") && vendor != null && vendor == 9)
           kind = "cancelled";
       }
+      if (operation != null && operation.implicitCommitPossible) known = false;
       if (message == null) message = "JDBC operation failed";
       List<String> orderedSecrets = new ArrayList<>(SECRETS);
       orderedSecrets.sort(Comparator.comparingInt(String::length).reversed());

@@ -153,6 +153,7 @@ fn real_types_parameters_and_metadata() {
 #[ignore = "requires a real PostgreSQL JDBC test database"]
 fn paging_caps_large_cell_and_session_ownership() {
     let mut s = session();
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
     s.set_auto_commit(false).unwrap();
     let options = ExecuteOptions {
         page_rows: 37,
@@ -334,4 +335,101 @@ fn errors_redaction_and_repeated_cleanup() {
         assert_eq!(e.sql_state.as_deref(), Some("42703"));
         s.close(ClosePolicy::RollbackPending).unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn document_values_preserve_text_types_and_budgets() {
+    let mut s = session();
+    let doc = r#"{ "n":123456789012345678901234567890.123456789, "u":"한글😀", "d":1, "d":2 }"#;
+    let sql = format!(
+        "SELECT $doc${doc}$doc$::json AS j, $doc${doc}$doc$::jsonb AS jb, ($doc${doc}$doc$::jsonb)::text AS expected, 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid AS id, NULL::json AS absent, 'null'::json AS literal_null"
+    );
+    let (columns, page) = match s.execute(&sql, &[], ExecuteOptions::default()).unwrap() {
+        QueryResult::Rows { columns, page, .. } => (columns, page),
+        _ => panic!("rows expected"),
+    };
+    for (index, name) in [
+        (0, "json"),
+        (1, "jsonb"),
+        (3, "uuid"),
+        (4, "json"),
+        (5, "json"),
+    ] {
+        assert_eq!(columns[index].jdbc_type, 1111);
+        assert_eq!(columns[index].type_name, name);
+    }
+    assert_eq!(page.rows[0][0], Value::Text(doc.into()));
+    assert_eq!(page.rows[0][1], page.rows[0][2]); // Server representation, not client JSON reserialization.
+    assert!(
+        matches!(&page.rows[0][1],Value::Text(text) if text.contains("123456789012345678901234567890.123456789"))
+    );
+    assert_eq!(
+        page.rows[0][3],
+        Value::Text("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11".into())
+    );
+    assert_eq!(page.rows[0][4], Value::Null);
+    assert_eq!(page.rows[0][5], Value::Text("null".into()));
+    for kind in ["json", "jsonb"] {
+        let sql = format!(
+            "SELECT json_build_object('payload',repeat('x',700))::{kind} FROM generate_series(1,3)"
+        );
+        let options = ExecuteOptions {
+            page_rows: 10,
+            max_cell_bytes: 1000,
+            max_page_bytes: 1100,
+            ..ExecuteOptions::default()
+        };
+        let (id, mut page) = match s.execute(&sql, &[], options).unwrap() {
+            QueryResult::Rows {
+                result_id, page, ..
+            } => (result_id, page),
+            _ => panic!("rows expected"),
+        };
+        let mut count = 0;
+        loop {
+            assert_eq!(page.rows.len(), 1);
+            assert!(serde_json::to_vec(&page.rows).unwrap().len() <= 1100);
+            count += page.rows.len();
+            if !page.has_more {
+                break;
+            }
+            page = s.fetch(id, 10).unwrap();
+        }
+        assert_eq!(count, 3);
+        let error = s
+            .execute(
+                &sql,
+                &[],
+                ExecuteOptions {
+                    max_cell_bytes: 128,
+                    max_page_bytes: 1100,
+                    ..ExecuteOptions::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ValueTooLarge);
+        assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+    }
+    // Unlisted vendor objects must never acquire an arbitrary toString fallback.
+    assert_eq!(
+        s.execute("SELECT point(1,2)", &[], ExecuteOptions::default())
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+    s.close(ClosePolicy::RollbackPending).unwrap();
+}
+
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn streaming_capability_tracks_explicit_manual_mode() {
+    let mut s = session();
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
+    s.set_auto_commit(false).unwrap();
+    assert_eq!(s.capabilities().streaming, Support::Supported);
+    s.set_auto_commit(true).unwrap();
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
+    s.close(ClosePolicy::RollbackPending).unwrap();
 }

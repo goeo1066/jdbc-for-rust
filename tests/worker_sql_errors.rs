@@ -92,3 +92,62 @@ fn overlapping_and_url_encoded_credentials_are_redacted() {
     assert!(error.message.contains("[REDACTED]"));
     assert_eq!(error.sql_state.as_deref(), Some("28000"));
 }
+
+#[test]
+#[ignore = "build test fixture JAR with build-worker.py --with-test-fixtures"]
+fn metadata_budget_forces_unknown_outcome_and_preserves_sql_errors() {
+    let runtime = RuntimeConfig {
+        java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+        worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+        request_timeout: Duration::from_secs(20),
+        ..RuntimeConfig::default()
+    };
+    let driver = DriverConfig {
+        jars: vec![env::var("JDBC_TEST_FIXTURE_JAR").unwrap().into()],
+        class_name: "SlowMetadataDriver".into(),
+    };
+    let mut s = Session::connect(
+        runtime,
+        driver,
+        ConnectOptions {
+            url: "jdbc:slow-metadata:test".into(),
+            properties: BTreeMap::new(),
+            connect_timeout: Duration::from_secs(10),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.capabilities().transactions, Support::Unknown);
+    assert_eq!(s.capabilities().streaming, Support::Unknown);
+    let error = s
+        .metadata(
+            MetadataRequest::Schemas {
+                catalog: None,
+                pattern: None,
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.sql_state.as_deref(), Some("42000"));
+    assert_eq!(error.vendor_code, Some(62));
+    assert_eq!(s.state().connection, ConnectionState::Ready);
+    let started = std::time::Instant::now();
+    let error = s
+        .metadata(
+            MetadataRequest::Catalogs,
+            ExecuteOptions {
+                query_timeout: Duration::from_millis(200),
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(!error.outcome_known);
+    assert_eq!(
+        s.state(),
+        SessionState {
+            connection: ConnectionState::Broken,
+            transaction: TransactionState::Unknown
+        }
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

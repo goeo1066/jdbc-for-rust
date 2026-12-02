@@ -134,3 +134,26 @@ UI만 단일 문장 검증하면 다른 Rust 소비자는 다중문장을 보낼
 - [sqlparser dialect API](https://docs.rs/sqlparser/latest/sqlparser/dialect/index.html): PostgreSQL/SQLite/Oracle/Generic parser 선택을 transport와 분리한다.
 
 새로운 위험: SQLite64-bit값을 JDBC INTEGER 코드만 보고 i32로 읽는 손실, PostgreSQL property를 다른 driver에 주입하는 오류, Oracle dialect 존재를 실제19c/26ai 호환성으로 오인, GenericJDBC를 모든NoSQL쿼리언어지원으로 오인. 각각 T32/T31/T33/T35와 compatibility 상태로 방지한다. 이 기준선 검토 후 SQLite 구현·실연결 검증을 수행한다.
+
+## 7. GraphDB 0.3 공식 참고·정합성 재검토
+
+- [Neo4j JDBC manual](https://neo4j.com/docs/jdbc-manual/current/): client JDK17, server Neo4j5.5+ 요구와 JDBC metadata/SQL translator 경계를 확인한다.
+- [공식 배포 구성](https://neo4j.com/docs/jdbc-manual/current/distribution/): full-bundle와 translator 없는 bundle을 구별한다.
+- [연결 설정](https://neo4j.com/docs/jdbc-manual/current/configuration/): enableSQLTranslation은 기본 false이며 opt-in으로만 활성화한다.
+- [Neo4j5 서버 요구사항](https://neo4j.com/docs/operations-manual/5/installation/requirements/): Java17과 서버 배포 조합을 확인한다.
+
+R36→2단계17절→실제 opt-in test, R37→별도 안전 grammar/API 승인, R38→실제 Oracle endpoint test로 연결한다. GraphDB 제품명만으로 기존 R07 precision/R08 bounds/R15 tx/R22 secrets 보장을 완화하지 않는다. scalar 지원과 graph 시각화는 별도 상태다. 0.2의 Generic native non-SQL 미지원 계약은 새 API 승인 전까지 그대로 유지한다.
+
+Oracle endpoint 시험은 [Oracle26 JDBC 호환성 표](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/JDBC-getting-started.html)와 [Oracle 데이터 매핑](https://docs.oracle.com/en/database/oracle/oracle-database/26/jjdbc/accessing-and-manipulating-Oracle-data.html)을 참고한다. 공식 certification과 이 라이브러리 실제 검증은 구분한다. Java17에서 적합한 ojdbc artifact를 지정하며 NUMBER는 BigDecimal 경로를 사용한다.
+
+## 8. Windows IPC 종료 증거 재검토
+
+R02/R16/R21→2단계18절→native fault fixture로 연결한다. [OpenProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess)로 SYNCHRONIZE 권한 handle을 열고 [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)의 zero-time WAIT_OBJECT_0을 검사한다. CloseHandle로 검사 handle도 반환한다. access denied를 process 종료로 간주하지 않는다. 새 테스트는 production API 변경이나 fake JDBC 성공 주장이 아니라 실제 native process/IPC lifecycle 증거이며 Windows CI 실행 전 Pending을 유지한다.
+
+## 9. JSON/UUID 읽기 정합성
+
+R39→2단계19절→실제 PG/SQLite tests를 연결한다. [PostgreSQL JSON](https://www.postgresql.org/docs/current/datatype-json.html)은 json이 입력 텍스트를 보존하고 jsonb가 정규화됨을 설명한다. [UUID](https://www.postgresql.org/docs/current/datatype-uuid.html)는 canonical 출력 표현을 기준으로 검증한다. [SQLite JSON](https://www.sqlite.org/json1.html)은 TEXT와 SQLite JSONB BLOB을 구분하므로 TEXT 확인 결과를 JSONB decoder 지원으로 일반화하지 않는다. metadata와text표현은 별도 계약이며 arbitrary vendor object.toString fallback은 금지한다.
+
+## 10. 단계5 교정 재검토
+
+R15/R28 SQLite 실제실패후INSERT→commit 재현으로 rollback-required상태가덮어써지는개발결함을확인했다. 상태sticky회귀를추가한다. R19는드라이버보고와검증인증의혼합을수정하여adapter조건/compatibility증거를분리한다. R11/R13은metadata쿼리옵션이기존globalwatchdog에묻혀있던결함을요청별기한으로수정한다. OracleDDL의implicitcommit은[Oracle SQL COMMIT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/COMMIT.html)경계이며단일SQL검사로차단됐다고주장하지않는다. 새Oracleobserver회귀는성공DDL및실패DDL시도전DML가시성을구분하고기존DML상태를보존한다. 공개API변경없이privatewire필드만추가하며기존PG/SQLite회귀를유지한다.

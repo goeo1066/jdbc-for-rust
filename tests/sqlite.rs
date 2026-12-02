@@ -228,6 +228,35 @@ fn sqlite_cancellation_deadline_and_session_reuse() {
     assert_eq!(error.vendor_code, Some(9));
     assert!(start.elapsed() < Duration::from_secs(3));
     assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+    // Exercise cancel during statement setup, before SQLite starts its VM. SQLite can
+    // reset an earlier interrupt; the worker must retain intent until this operation ends.
+    for _ in 0..12 {
+        let control = s.cancellation_handle();
+        let task = thread::spawn(move || {
+            let result = s.execute(
+                sql,
+                &[],
+                ExecuteOptions {
+                    query_timeout: Duration::from_secs(2),
+                    ..ExecuteOptions::default()
+                },
+            );
+            (s, result)
+        });
+        let started = Instant::now();
+        loop {
+            if control.cancel().unwrap().status == CancelStatus::Requested {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+        let (returned, result) = task.join().unwrap();
+        s = returned;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(rows(&mut s, "SELECT 2"), vec![vec![Value::Int32(2)]]);
+    }
     for _ in 0..25 {
         let control = s.cancellation_handle();
         let worker = thread::spawn(move || {
@@ -242,4 +271,114 @@ fn sqlite_cancellation_deadline_and_session_reuse() {
     s.close(ClosePolicy::RollbackPending).unwrap();
     drop(s);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires JDBC_TEST_SQLITE_JAR and built Java worker"]
+fn sqlite_json_text_remains_lexical_and_bounded() {
+    let file = env::temp_dir().join(format!(
+        "jdbc-json-{}-{}.sqlite",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut s = connect(&file);
+    update(&mut s, "CREATE TABLE documents (body TEXT)");
+    let doc = r#"{ "n":123456789012345678901234567890.123456789, "u":"한글😀", "d":1, "d":2 }"#;
+    let param = Parameter {
+        index: 1,
+        value: Value::Text(doc.into()),
+        sql_type: 12,
+        scale_or_length: 0,
+        type_name: None,
+    };
+    s.execute(
+        "INSERT INTO documents VALUES (?)",
+        &[param],
+        ExecuteOptions::default(),
+    )
+    .unwrap();
+    let (columns, page) = match s
+        .execute(
+            "SELECT body, NULL, json('null') FROM documents",
+            &[],
+            ExecuteOptions::default(),
+        )
+        .unwrap()
+    {
+        QueryResult::Rows { columns, page, .. } => (columns, page),
+        _ => panic!("rows expected"),
+    };
+    assert_eq!(columns[0].jdbc_type, 12);
+    assert_eq!(columns[0].type_name.to_lowercase(), "text");
+    assert_eq!(
+        page.rows[0],
+        vec![
+            Value::Text(doc.into()),
+            Value::Null,
+            Value::Text("null".into())
+        ]
+    );
+    let error = s
+        .execute(
+            "SELECT body FROM documents",
+            &[],
+            ExecuteOptions {
+                max_cell_bytes: 32,
+                max_page_bytes: 1024,
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ValueTooLarge);
+    assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+    s.close(ClosePolicy::RollbackPending).unwrap();
+    drop(s);
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+#[ignore = "requires JDBC_TEST_SQLITE_JAR and built Java worker"]
+fn sqlite_failed_transaction_requires_explicit_rollback() {
+    let mut s = connect(Path::new(":memory:"));
+    update(&mut s, "CREATE TABLE failed_tx(id INTEGER)");
+    s.set_auto_commit(false).unwrap();
+    update(&mut s, "INSERT INTO failed_tx VALUES(1)");
+    assert!(
+        s.execute(
+            "SELECT absent FROM failed_tx",
+            &[],
+            ExecuteOptions::default()
+        )
+        .is_err()
+    );
+    assert_eq!(s.state().transaction, TransactionState::ManualFailed);
+    for sql in ["SELECT 1", "INSERT INTO failed_tx VALUES(2)"] {
+        assert_eq!(
+            s.execute(sql, &[], ExecuteOptions::default())
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidArgument
+        );
+        assert_eq!(s.state().transaction, TransactionState::ManualFailed);
+    }
+    assert!(
+        s.metadata(MetadataRequest::Catalogs, ExecuteOptions::default())
+            .is_err()
+    );
+    assert!(s.commit().is_err());
+    assert!(s.set_auto_commit(false).is_err());
+    assert!(s.set_auto_commit(true).is_err());
+    assert!(s.close(ClosePolicy::RejectIfPending).is_err());
+    assert_eq!(s.state().transaction, TransactionState::ManualFailed);
+    s.rollback().unwrap();
+    assert_eq!(s.state().transaction, TransactionState::ManualIdle);
+    assert_eq!(
+        rows(&mut s, "SELECT count(*) FROM failed_tx")[0][0],
+        Value::Int32(0)
+    );
+    s.rollback().unwrap();
+    s.close(ClosePolicy::RollbackPending).unwrap();
 }
