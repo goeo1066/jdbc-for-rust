@@ -1,0 +1,31 @@
+name: Windows Unicode launcher research
+on:
+  push:
+    branches: [codex/feature/windows-unicode-launch]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: unicode-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prototype:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: rustup override set 1.100.0
+      - name: Baseline then isolated Unicode launcher candidates
+        run: python scripts/ci_native.py --extra-command python scripts/probe_windows_unicode.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-unicode-research
+          path: target/platform-evidence
+          if-no-files-found: error

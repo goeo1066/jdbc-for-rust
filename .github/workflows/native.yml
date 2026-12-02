@@ -1,7 +1,7 @@
 name: Native JDBC and runtime bundle
 on:
   push:
-    branches: [main, develop, 'codex/**']
+    branches: [main, develop, 'codex/**', '!codex/feature/windows-unicode-launch']
   pull_request:
   workflow_dispatch:
 permissions:
