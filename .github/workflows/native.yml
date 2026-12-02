@@ -1,0 +1,59 @@
+name: Native JDBC and runtime bundle
+on:
+  push:
+    branches: [main, develop, 'codex/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+          rustup override set 1.100.0
+          rustc -vV
+      - name: Install macOS PostgreSQL binaries
+        if: runner.os == 'macOS'
+        run: brew install postgresql@17
+      - name: Check formatting and lints
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Check packaging helpers
+        run: python -m unittest discover -s tests -p 'platform_*.py' -v
+      - name: Run native PostgreSQL integration and bundle verification
+        run: python scripts/ci_native.py
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-evidence-${{ matrix.target }}
+          path: target/platform-evidence
+          if-no-files-found: warn
+      - name: Upload unsigned developer runtime bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: jdbc-runtime-${{ matrix.target }}
+          path: target/packages/*.zip
+          if-no-files-found: error

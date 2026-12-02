@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Native CI: isolated PostgreSQL, actual JDBC integration, and relocatable bundle.
+
+This script never modifies an existing PostgreSQL cluster or service.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from urllib.parse import quote
+from package_runtime import build_bundle, download, fetch_jdk, host_target, safe_extract
+from verify_bundle import verify
+
+PGJDBC_VERSION = '42.7.15'
+PGJDBC_URL = f'https://repo.maven.apache.org/maven2/org/postgresql/postgresql/{PGJDBC_VERSION}/postgresql-{PGJDBC_VERSION}.jar'
+PGJDBC_SHA256 = '9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881'
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def call(command, *, env=None, quiet=False, timeout=900):
+    result = subprocess.run([str(c) for c in command], cwd=ROOT, env=env, capture_output=quiet, text=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(f'{Path(str(command[0])).name} failed with exit {result.returncode}')
+    return result
+
+
+def pg_bin(explicit=None):
+    suffix = '.exe' if os.name == 'nt' else ''
+    candidates = [explicit, os.environ.get('PGBIN')]
+    found = shutil.which('initdb')
+    if found: candidates.append(str(Path(found).parent))
+    if os.name == 'nt':
+        candidates.extend(str(p) for p in sorted(Path(r'C:\Program Files\PostgreSQL').glob('*/bin'), reverse=True))
+    else:
+        candidates.extend(['/opt/homebrew/opt/postgresql@17/bin', '/usr/local/opt/postgresql@17/bin', '/Applications/Postgres.app/Contents/Versions/19/bin'])
+    for candidate in candidates:
+        if candidate and (Path(candidate) / f'initdb{suffix}').is_file(): return Path(candidate).resolve()
+    raise RuntimeError('Native PostgreSQL binaries are required; install PostgreSQL 17 or set --pg-bin')
+
+
+def tls_fixture(state):
+    tls = state / 'tls'
+    tls.mkdir(mode=0o700)
+    openssl = shutil.which('openssl')
+    if not openssl: raise RuntimeError('OpenSSL is required for native TLS tests')
+    for name in ('ca', 'other-ca'):
+        call([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-sha256', '-keyout', tls / f'{name}.key', '-out', tls / f'{name}.crt', '-subj', f'/CN=JDBC CI {name}', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], quiet=True)
+    call([openssl, 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', tls / 'server.key', '-out', tls / 'server.csr', '-subj', '/CN=localhost'], quiet=True)
+    extension = tls / 'server.ext'
+    extension.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n')
+    call([openssl, 'x509', '-req', '-in', tls / 'server.csr', '-CA', tls / 'ca.crt', '-CAkey', tls / 'ca.key', '-CAcreateserial', '-out', tls / 'server.crt', '-days', '1', '-sha256', '-extfile', extension], quiet=True)
+    for path in tls.iterdir(): path.chmod(0o600)
+    return tls
+
+
+def native_run(args):
+    os.umask(0o077)
+    target = host_target()
+    report_dir = ROOT / 'target' / 'platform-evidence'
+    report_dir.mkdir(parents=True, exist_ok=True)
+    jdk = Path(args.java_home).resolve() if args.java_home else fetch_jdk(ROOT / 'target' / 'toolchains')
+    pg = pg_bin(args.pg_bin)
+    driver = download(PGJDBC_URL, ROOT / 'target' / 'drivers' / f'postgresql-{PGJDBC_VERSION}.jar', PGJDBC_SHA256)
+    suffix = '.exe' if os.name == 'nt' else ''
+    env = dict(os.environ)
+    env['JAVA_HOME'] = str(jdk)
+    env['PATH'] = str(jdk / 'bin') + os.pathsep + env.get('PATH', '')
+    env['JAVAC'] = str(jdk / 'bin' / f'javac{suffix}')
+    with tempfile.TemporaryDirectory(prefix='jdbc-ci-') as temporary:
+        state = Path(temporary)
+        data = state / 'pgdata'
+        password = secrets.token_urlsafe(32)
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            print(f'::add-mask::{password}', flush=True)
+        password_file = state / 'password'
+        password_file.write_text(password + '\n')
+        password_file.chmod(0o600)
+        call([pg / f'initdb{suffix}', '-D', data, '--username=jdbc_ci', '--auth-host=scram-sha-256', '--auth-local=trust', '--encoding=UTF8', '--no-locale', '--pwfile', password_file], quiet=True)
+        password_file.unlink()
+        tls = tls_fixture(state)
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            port = reservation.getsockname()[1]
+        def pgpath(p): return str(p).replace('\\', '/').replace("'", "''")
+        with (data / 'postgresql.conf').open('a') as config:
+            config.write(f"\nlisten_addresses='127.0.0.1'\nport={port}\nssl=on\nssl_cert_file='{pgpath(tls / 'server.crt')}'\nssl_key_file='{pgpath(tls / 'server.key')}'\nssl_min_protocol_version='TLSv1.2'\nlog_min_error_statement=panic\n")
+            if os.name != 'nt': config.write(f"unix_socket_directories='{pgpath(state)}'\n")
+        started = False
+        try:
+            call([pg / f'pg_ctl{suffix}', '-D', data, '-l', state / 'postgres.log', '-w', '-t', '30', 'start'], quiet=True)
+            started = True
+            base_url = f'jdbc:postgresql://localhost:{port}/postgres'
+            url = base_url + '?sslmode=verify-full&sslrootcert=' + quote(str(tls / 'ca.crt'), safe='')
+            env.update(JDBC_TEST_URL=url, JDBC_TEST_USER='jdbc_ci', JDBC_TEST_PASSWORD=password, JDBC_TEST_DRIVER_JAR=str(driver), JDBC_TEST_JAVA=str(jdk / 'bin' / f'java{suffix}'), JDBC_TEST_WORKER=str(ROOT / 'target' / 'worker' / 'jdbc-worker.jar'), JDBC_TEST_SSLROOTCERT=str(tls / 'ca.crt'), JDBC_TEST_WRONG_SSLROOTCERT=str(tls / 'other-ca.crt'))
+            call([sys.executable, 'scripts/build-worker.py'], env=env)
+            call(['cargo', 'test', '--locked', '--all-targets', '--', '--include-ignored'], env=env)
+            call(['cargo', 'build', '--locked', '--release', '--bin', 'jdbc-smoke'], env=env, timeout=1800)
+            bundle = ROOT / 'target' / 'packages' / target
+            build_bundle(jdk, ROOT / 'target' / 'worker', bundle, allow_unverified_jdk=args.allow_unverified_jdk, smoke_binary=ROOT / 'target' / 'release' / f'jdbc-smoke{suffix}')
+            archive = shutil.make_archive(str(bundle.parent / f'jdbc-for-rust-{target}'), 'zip', bundle)
+            with tempfile.TemporaryDirectory(prefix="jdbc-unpacked-") as unpacked:
+                safe_extract(archive, unpacked)
+                report = verify(unpacked, env)
+            report["archive_extract"] = "pass"
+            report.update(driver_version=PGJDBC_VERSION, driver_sha256=PGJDBC_SHA256, postgres_version=call([pg / f'postgres{suffix}', '--version'], quiet=True).stdout.strip(), native_integration='pass', tls_mode='verify-full')
+            (report_dir / f'{target}.json').write_text(json.dumps(report, indent=2)+'\n')
+            if args.extra_command:
+                subprocess.run(args.extra_command, cwd=Path.cwd(), env=env, check=True, timeout=1800)
+            print(f'Native JDBC integration and relocated bundle passed: {target}')
+            print(f'Artifact: {archive}')
+        finally:
+            if started:
+                call([pg / f'pg_ctl{suffix}', '-D', data, '-m', 'immediate', '-w', 'stop'], quiet=True, timeout=45)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pg-bin')
+    parser.add_argument('--java-home')
+    parser.add_argument('--allow-unverified-jdk', action='store_true')
+    parser.add_argument('--extra-command', nargs=argparse.REMAINDER, help='Run a downstream project test command while the disposable DB is alive')
+    native_run(parser.parse_args())
