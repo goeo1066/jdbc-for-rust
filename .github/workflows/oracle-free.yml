@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/feature/oracle-ci']
+    paths: ['scripts/check_oracle_free.py', '.github/workflows/oracle-free.yml', 'tests/oracle.rs', 'worker/**']
 permissions:
   contents: read
 jobs:

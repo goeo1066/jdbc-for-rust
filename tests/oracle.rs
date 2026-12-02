@@ -15,13 +15,26 @@ fn connect() -> Session {
         jars: vec![env::var("JDBC_TEST_ORACLE_JAR").unwrap().into()],
         class_name: "oracle.jdbc.OracleDriver".into(),
     };
-    let properties = BTreeMap::from([
+    let mut properties = BTreeMap::from([
         ("user".into(), env::var("JDBC_TEST_ORACLE_USER").unwrap()),
         (
             "password".into(),
             env::var("JDBC_TEST_ORACLE_PASSWORD").unwrap(),
         ),
     ]);
+    if let Ok(store) = env::var("JDBC_TEST_ORACLE_TRUSTSTORE") {
+        properties.insert("javax.net.ssl.trustStore".into(), store);
+        properties.insert("javax.net.ssl.trustStoreType".into(), "PKCS12".into());
+        properties.insert(
+            "javax.net.ssl.trustStorePassword".into(),
+            env::var("JDBC_TEST_ORACLE_TRUST_PASSWORD")
+                .expect("private truststore password required"),
+        );
+        properties.insert("oracle.net.ssl_server_dn_match".into(), "true".into());
+        if let Ok(dn) = env::var("JDBC_TEST_ORACLE_SERVER_DN") {
+            properties.insert("oracle.net.ssl_server_cert_dn".into(), dn);
+        }
+    }
     Session::connect(
         runtime,
         driver,

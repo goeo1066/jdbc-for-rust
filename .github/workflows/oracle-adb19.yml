@@ -1,0 +1,27 @@
+name: Oracle 19c Autonomous JDBC compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/feature/oracle-ci']
+    paths: ['scripts/check_oracle_adb19.py', '.github/workflows/oracle-adb19.yml', 'tests/oracle.rs', 'worker/**']
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build JDBC worker
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+          python3 scripts/build-worker.py
+      - name: Run real Oracle tests on a disposable loopback database
+        run: python3 scripts/check_oracle_adb19.py
