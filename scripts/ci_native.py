@@ -48,7 +48,8 @@ def pg_bin(explicit=None):
 
 def tls_fixture(state):
     tls = state / 'tls'
-    tls.mkdir(mode=0o700)
+    # PostgreSQL on Windows runs with a restricted token; retain workspace ACLs.
+    tls.mkdir(mode=0o755 if os.name == 'nt' else 0o700)
     openssl = shutil.which('openssl')
     if not openssl: raise RuntimeError('OpenSSL is required for native TLS tests')
     for name in ('ca', 'other-ca'):
