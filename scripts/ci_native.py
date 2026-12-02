@@ -19,6 +19,8 @@ from verify_bundle import verify
 PGJDBC_VERSION = '42.7.15'
 PGJDBC_URL = f'https://repo.maven.apache.org/maven2/org/postgresql/postgresql/{PGJDBC_VERSION}/postgresql-{PGJDBC_VERSION}.jar'
 PGJDBC_SHA256 = '9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881'
+SQLITE_VERSION = '3.54.1.0'
+SQLITE_SHA256 = 'f8dce420a6016278497f4f0560f65602b9db858de141b541cf91a4644ebe4639'
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -58,6 +60,13 @@ def tls_fixture(state):
     extension = tls / 'server.ext'
     extension.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n')
     call([openssl, 'x509', '-req', '-in', tls / 'server.csr', '-CA', tls / 'ca.crt', '-CAkey', tls / 'ca.key', '-CAcreateserial', '-out', tls / 'server.crt', '-days', '1', '-sha256', '-extfile', extension], quiet=True)
+    # A certificate signed by the trusted CA but expired before every test run.
+    (tls / 'index.txt').write_text('')
+    (tls / 'serial').write_text('1000\n')
+    ca_config = tls / 'ca.conf'
+    directory = tls.as_posix()
+    ca_config.write_text(f'[ca]\ndefault_ca=test_ca\n[test_ca]\ndatabase={directory}/index.txt\nnew_certs_dir={directory}\ncertificate={directory}/ca.crt\nprivate_key={directory}/ca.key\nserial={directory}/serial\ndefault_md=sha256\npolicy=policy_any\n[policy_any]\ncommonName=supplied\n')
+    call([openssl, 'ca', '-batch', '-notext', '-config', ca_config, '-in', tls / 'server.csr', '-out', tls / 'expired.crt', '-startdate', '20200101000000Z', '-enddate', '20200102000000Z', '-extfile', extension], quiet=True)
     for path in tls.iterdir(): path.chmod(0o600)
     return tls
 
@@ -70,6 +79,7 @@ def native_run(args):
     jdk = Path(args.java_home).resolve() if args.java_home else fetch_jdk(ROOT / 'target' / 'toolchains')
     pg = pg_bin(args.pg_bin)
     driver = download(PGJDBC_URL, ROOT / 'target' / 'drivers' / f'postgresql-{PGJDBC_VERSION}.jar', PGJDBC_SHA256)
+    sqlite = download(f'https://repo.maven.apache.org/maven2/org/xerial/sqlite-jdbc/{SQLITE_VERSION}/sqlite-jdbc-{SQLITE_VERSION}.jar', ROOT / 'target' / 'drivers' / f'sqlite-jdbc-{SQLITE_VERSION}.jar', SQLITE_SHA256)
     suffix = '.exe' if os.name == 'nt' else ''
     env = dict(os.environ)
     env['JAVA_HOME'] = str(jdk)
@@ -122,8 +132,10 @@ def native_run(args):
             # properties, defeating wrong-CA tests and risking path decoding differences.
             url = base_url
             env.update(JDBC_TEST_URL=url, JDBC_TEST_USER='jdbc_ci', JDBC_TEST_PASSWORD=password, JDBC_TEST_DRIVER_JAR=str(driver), JDBC_TEST_JAVA=str(jdk / 'bin' / f'java{suffix}'), JDBC_TEST_WORKER=str(ROOT / 'target' / 'worker' / 'jdbc-worker.jar'), JDBC_TEST_SSLROOTCERT=str(tls / 'ca.crt'), JDBC_TEST_WRONG_SSLROOTCERT=str(tls / 'other-ca.crt'))
-            call([sys.executable, 'scripts/build-worker.py'], env=env)
-            call(['cargo', 'test', '--locked', '--all-targets', '--', '--include-ignored'], env=env)
+            env.update(JDBC_TEST_SQLITE_JAR=str(sqlite), JDBC_TEST_FIXTURE_JAR=str(ROOT / 'target' / 'test-fixtures' / 'jdbc-fixtures.jar'), JDBC_TEST_UNTRUSTED_CA=str(tls / 'other-ca.crt'), JDBC_TEST_MISMATCH_URL=f'jdbc:postgresql://127.0.0.1:{port}/postgres')
+            call([sys.executable, 'scripts/build-worker.py', '--with-test-fixtures'], env=env)
+            call(['cargo', 'test', '--locked', '--all-targets', '--', '--include-ignored', '--skip', 'expired_certificate_is_rejected_before_authentication'], env=env)
+            call([sys.executable, 'tests/fixtures/run_expired_tls.py', '--cert', tls / 'expired.crt', '--key', tls / 'server.key'], env=env)
             call(['cargo', 'build', '--locked', '--release', '--bin', 'jdbc-smoke'], env=env, timeout=1800)
             bundle = ROOT / 'target' / 'packages' / target
             build_bundle(jdk, ROOT / 'target' / 'worker', bundle, allow_unverified_jdk=args.allow_unverified_jdk, smoke_binary=ROOT / 'target' / 'release' / f'jdbc-smoke{suffix}')
@@ -132,7 +144,7 @@ def native_run(args):
                 safe_extract(archive, unpacked)
                 report = verify(unpacked, env)
             report["archive_extract"] = "pass"
-            report.update(driver_version=PGJDBC_VERSION, driver_sha256=PGJDBC_SHA256, postgres_version=call([pg / f'postgres{suffix}', '--version'], quiet=True).stdout.strip(), native_integration='pass', tls_mode='verify-full')
+            report.update(driver_version=PGJDBC_VERSION, driver_sha256=PGJDBC_SHA256, postgres_version=call([pg / f'postgres{suffix}', '--version'], quiet=True).stdout.strip(), native_integration='pass', tls_mode='verify-full', sqlite_version=SQLITE_VERSION, sqlite_sha256=SQLITE_SHA256, expired_certificate='pass', transport_fault_fixture='pass' if os.name != 'nt' else 'not_run_unix_only')
             (report_dir / f'{target}.json').write_text(json.dumps(report, indent=2)+'\n')
             if args.extra_command:
                 subprocess.run(args.extra_command, cwd=Path.cwd(), env=env, check=True, timeout=1800)
