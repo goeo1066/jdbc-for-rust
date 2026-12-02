@@ -41,6 +41,12 @@ fn main() {
     let pos = args.iter().position(|s| s == "-jar").unwrap();
     let config = PathBuf::from(&args[pos + 1]);
     let mode = fs::read_to_string(&config).unwrap();
+    #[cfg(windows)]
+    if mode == "consoleless" {
+        #[link(name = "kernel32")]
+        unsafe extern "system" { fn GetConsoleWindow() -> *mut std::ffi::c_void; }
+        assert!(unsafe { GetConsoleWindow() }.is_null(), "worker unexpectedly owns a console");
+    }
     fs::write(config.with_extension("pid"), std::process::id().to_string()).unwrap();
     if mode == "handshake_hang" {
         hang();

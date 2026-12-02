@@ -355,6 +355,13 @@ impl Session {
             .collect::<Result<_>>()?;
         let worker_jar = java_file_path(&runtime.worker_jar)?;
         let mut command = Command::new(&runtime.java_path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // The GUI must not open a console for every Java worker. IPC handles
+            // remain explicitly redirected below; no console is needed for cancel.
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         command
             .arg(format!("-Xmx{}m", runtime.max_heap_mb))
             .arg("-Djava.awt.headless=true")

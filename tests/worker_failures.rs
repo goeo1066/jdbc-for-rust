@@ -259,3 +259,18 @@ fn force_close_interrupts_inflight_request_and_reaps_child() {
     assert!(started.elapsed() < Duration::from_secs(3));
     fixture.assert_reaped();
 }
+
+#[cfg(windows)]
+#[test]
+fn worker_has_no_console_and_retains_ipc() {
+    let fixture = Fixture::new("consoleless");
+    let mut session = fixture.connect().unwrap();
+    assert!(matches!(
+        session
+            .execute("SELECT 1", &[], ExecuteOptions::default())
+            .unwrap(),
+        QueryResult::Update { .. }
+    ));
+    session.cancellation_handle().force_close().unwrap();
+    fixture.assert_reaped();
+}
