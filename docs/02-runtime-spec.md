@@ -254,3 +254,8 @@ metadata query_timeout>0은 min(query_timeout,request_timeout)의 요청전체su
 worker error envelope의 ok 타입, error 필드 및 Error schema가 잘못되면 Protocol 오류와 함께 worker를 kill/reap한다. 정상 JDBC 오류의 의미와 malformed protocol을 구분한다.
 
 PostgreSQL native JDBC timer는 사용자취소와 같은 SQLState57014를 사용하므로 worker 독립 타이머가 최초원인을 기록한 뒤 Statement.cancel을 호출한다. 이 경로에서는 중복 native timer를 끈다. 사용자 cancel이 먼저면 Cancelled, timer가 먼저면 Timeout이며 원래 SQLState/vendor code는 유지한다. SQLite도 같은 세대별 의도 보존 원칙을 사용한다. 강제 supervisor timeout은 별도로 Broken/Unknown 결과이다.
+
+
+## Cassandra JDBC profile
+
+Use the existing per-session Java 17 worker, Generic single-statement parser and the unmodified ING JDBC bundle. Configure the driver class, local data center and keyspace on connection. Verify the driver reports Cassandra before advertising any adapter-specific capabilities. Attempting to enter an unsupported transaction mode must leave the session in auto-commit. Exercise startup with the reduced Java runtime used in distribution.
