@@ -34,6 +34,9 @@ impl Shared {
             .fold(text.to_owned(), |s, secret| s.replace(secret, "[REDACTED]"))
     }
     fn failure(&self, kind: ErrorKind, message: &str, known: bool) -> Error {
+        if kind == ErrorKind::Protocol {
+            let _ = self.force_close();
+        }
         Error {
             kind,
             message: self.redact(message),
@@ -124,6 +127,9 @@ impl Shared {
         }
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending.lock().unwrap().insert(key.clone(), tx);
+        if active {
+            self.state.lock().unwrap().connection = ConnectionState::Busy;
+        }
         let sent = self
             .writer
             .lock()
@@ -131,6 +137,7 @@ impl Shared {
             .as_ref()
             .is_some_and(|writer| writer.try_send(payload).is_ok());
         if !sent {
+            *self.state.lock().unwrap() = state;
             self.pending.lock().unwrap().remove(&key);
             self.active
                 .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
@@ -447,7 +454,10 @@ impl Session {
         parameters: &[Parameter],
         options: ExecuteOptions,
     ) -> Result<QueryResult> {
-        validate_single_statement(sql)?;
+        validate_single_statement(sql).map_err(|mut error| {
+            error.session_state = self.state();
+            error
+        })?;
         if self.active_result.is_some() {
             return Err(self.shared.failure(
                 ErrorKind::Busy,
@@ -647,7 +657,9 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.state().connection == ConnectionState::Ready {
-            let _ = self.close(ClosePolicy::RollbackPending);
+            if self.close(ClosePolicy::RollbackPending).is_err() {
+                let _ = self.shared.force_close();
+            }
         } else {
             let _ = self.shared.force_close();
         }
@@ -674,14 +686,38 @@ fn read_frame(reader: &mut impl Read, max: usize) -> std::io::Result<Json> {
 }
 pub fn validate_single_statement(sql: &str) -> Result<()> {
     use sqlparser::ast::Statement;
-    let statements =
-        sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::PostgreSqlDialect {}, sql)
-            .map_err(|_| {
-                Error::new(
-                    ErrorKind::UnsupportedSqlSyntax,
-                    "SQL is not supported by the PostgreSQL statement parser",
-                )
-            })?;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let dialect = sqlparser::dialect::PostgreSqlDialect {};
+    let tokens = Tokenizer::new(&dialect, sql)
+        .tokenize()
+        .map_err(|_| Error::new(ErrorKind::UnsupportedSqlSyntax, "SQL tokenization failed"))?;
+    // JDBC uses ? binds and ?? to escape PostgreSQL question-mark operators.
+    // Adapt validation tokens only; execute original SQL verbatim.
+    let mut adapted = Vec::with_capacity(tokens.len());
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        if token == Token::Question {
+            if matches!(
+                tokens.peek(),
+                Some(Token::Question | Token::QuestionAnd | Token::QuestionPipe)
+            ) {
+                adapted.push(tokens.next().unwrap());
+            } else {
+                adapted.push(Token::Placeholder("?".into()));
+            }
+        } else {
+            adapted.push(token);
+        }
+    }
+    let statements = sqlparser::parser::Parser::new(&dialect)
+        .with_tokens(adapted)
+        .parse_statements()
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::UnsupportedSqlSyntax,
+                "SQL is not supported by the PostgreSQL statement parser",
+            )
+        })?;
     if statements.len() != 1 {
         return Err(Error::new(
             ErrorKind::InvalidArgument,
@@ -695,6 +731,7 @@ pub fn validate_single_statement(sql: &str) -> Result<()> {
             | Statement::StartTransaction { .. }
             | Statement::Commit { .. }
             | Statement::Rollback { .. }
+            | Statement::Set(sqlparser::ast::Set::SetTransaction { .. })
     ) {
         return Err(Error::new(
             ErrorKind::Unsupported,
@@ -712,6 +749,8 @@ mod tests {
         assert!(validate_single_statement("SELECT $$a;b$$").is_ok());
         assert!(validate_single_statement("SELECT 1; SELECT 2").is_err());
         assert!(validate_single_statement("BEGIN").is_err());
+        assert!(validate_single_statement("SELECT ?::text, ?::numeric").is_ok());
+        assert!(validate_single_statement("SELECT '{}'::jsonb ?? 'key'").is_ok());
     }
     #[test]
     fn invalid_frame() {

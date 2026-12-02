@@ -1,0 +1,326 @@
+//! Real JDBC tests. Run explicitly with --ignored and JDBC_TEST_* configuration.
+use jdbc_for_rust::*;
+use std::{
+    collections::BTreeMap,
+    env, thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+fn config() -> (RuntimeConfig, DriverConfig, ConnectOptions) {
+    let runtime = RuntimeConfig {
+        java_path: env::var("JDBC_TEST_JAVA").expect("JDBC_TEST_JAVA").into(),
+        worker_jar: env::var("JDBC_TEST_WORKER")
+            .expect("JDBC_TEST_WORKER")
+            .into(),
+        ..RuntimeConfig::default()
+    };
+    let driver = DriverConfig {
+        jars: vec![
+            env::var("JDBC_TEST_DRIVER_JAR")
+                .expect("JDBC_TEST_DRIVER_JAR")
+                .into(),
+        ],
+        class_name: "org.postgresql.Driver".into(),
+    };
+    let mut properties = BTreeMap::from([
+        (
+            "user".into(),
+            env::var("JDBC_TEST_USER").expect("JDBC_TEST_USER"),
+        ),
+        (
+            "password".into(),
+            env::var("JDBC_TEST_PASSWORD").expect("JDBC_TEST_PASSWORD"),
+        ),
+    ]);
+    if let Ok(ca) = env::var("JDBC_TEST_SSLROOTCERT") {
+        properties.insert("sslmode".into(), "verify-full".into());
+        properties.insert("sslrootcert".into(), ca);
+    }
+    (
+        runtime,
+        driver,
+        ConnectOptions {
+            url: env::var("JDBC_TEST_URL").expect("JDBC_TEST_URL"),
+            properties,
+            connect_timeout: Duration::from_secs(10),
+        },
+    )
+}
+fn session() -> Session {
+    let (r, d, c) = config();
+    Session::connect(r, d, c).unwrap()
+}
+fn rows(s: &mut Session, sql: &str) -> Vec<Vec<Value>> {
+    match s.execute(sql, &[], ExecuteOptions::default()).unwrap() {
+        QueryResult::Rows { page, .. } => {
+            assert!(!page.has_more);
+            page.rows
+        }
+        _ => panic!("expected rows"),
+    }
+}
+fn update(s: &mut Session, sql: &str) {
+    assert!(matches!(
+        s.execute(sql, &[], ExecuteOptions::default()).unwrap(),
+        QueryResult::Update { .. }
+    ));
+}
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn real_types_parameters_and_metadata() {
+    let mut s = session();
+    let r = rows(
+        &mut s,
+        "SELECT NULL::text, ''::text, '한글😀'::text, 9223372036854775807::bigint, '-9223372036854775808'::bigint, 123456789012345678901234567890.12300::numeric, true, DATE '2026-12-03', TIME '12:34:56.123456', TIMESTAMP '2026-12-03 12:34:56.123456', TIMESTAMPTZ '2026-12-03 12:34:56.123456+09', decode('00ff','hex')",
+    );
+    assert_eq!(r[0][0], Value::Null);
+    assert_eq!(r[0][1], Value::Text("".into()));
+    assert_eq!(r[0][2], Value::Text("한글😀".into()));
+    assert_eq!(r[0][3], Value::Int64(i64::MAX));
+    assert_eq!(r[0][4], Value::Int64(i64::MIN));
+    assert_eq!(
+        r[0][5],
+        Value::Decimal("123456789012345678901234567890.12300".into())
+    );
+    assert_eq!(r[0][6], Value::Boolean(true));
+    assert_eq!(r[0][7], Value::Date("2026-12-03".into()));
+    assert_eq!(r[0][8], Value::Time("12:34:56.123456".into()));
+    assert_eq!(
+        r[0][9],
+        Value::Timestamp("2026-12-03T12:34:56.123456".into())
+    );
+    assert!(matches!(&r[0][10], Value::TimestampTz(_)));
+    assert_eq!(r[0][11], Value::Bytes(vec![0, 255]));
+    let params = vec![
+        Parameter {
+            index: 1,
+            value: Value::Text("'; DROP TABLE x; -- 한글".into()),
+            sql_type: 12,
+            scale_or_length: 0,
+            type_name: None,
+        },
+        Parameter {
+            index: 2,
+            value: Value::Decimal("12345678901234567890.12300".into()),
+            sql_type: 3,
+            scale_or_length: 5,
+            type_name: None,
+        },
+        Parameter {
+            index: 3,
+            value: Value::Null,
+            sql_type: 12,
+            scale_or_length: 0,
+            type_name: None,
+        },
+    ];
+    match s
+        .execute(
+            "SELECT ?::text, ?::numeric, ?::text",
+            &params,
+            ExecuteOptions::default(),
+        )
+        .unwrap()
+    {
+        QueryResult::Rows { page, .. } => assert_eq!(
+            page.rows[0],
+            params.iter().map(|p| p.value.clone()).collect::<Vec<_>>()
+        ),
+        _ => panic!(),
+    }
+    update(
+        &mut s,
+        "CREATE TEMP TABLE \"test_%_한글\" (id bigint PRIMARY KEY, value numeric(30,5))",
+    );
+    let meta = s
+        .metadata(
+            MetadataRequest::Columns {
+                catalog: None,
+                schema_pattern: None,
+                table_pattern: Some("test\\_\\%\\_한글".into()),
+                column_pattern: None,
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap();
+    match meta {
+        QueryResult::Rows { page, .. } => assert_eq!(page.rows.len(), 2),
+        _ => panic!(),
+    }
+    s.close(ClosePolicy::RollbackPending).unwrap();
+    assert_eq!(s.state().connection, ConnectionState::Closed);
+}
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn paging_caps_large_cell_and_session_ownership() {
+    let mut s = session();
+    s.set_auto_commit(false).unwrap();
+    let options = ExecuteOptions {
+        page_rows: 37,
+        row_limit: 101,
+        fetch_size: 17,
+        ..ExecuteOptions::default()
+    };
+    let (id, mut page) = match s
+        .execute("SELECT generate_series(1,1000000)", &[], options)
+        .unwrap()
+    {
+        QueryResult::Rows {
+            result_id, page, ..
+        } => (result_id, page),
+        _ => panic!(),
+    };
+    let mut count = page.rows.len();
+    assert!(page.has_more);
+    assert_eq!(s.commit().unwrap_err().kind, ErrorKind::Busy);
+    let mut other = session();
+    assert!(other.fetch(id, 10).is_err());
+    while page.has_more {
+        page = s.fetch(id, 37).unwrap();
+        assert!(page.rows.len() <= 37);
+        count += page.rows.len();
+    }
+    assert_eq!(count, 101);
+    assert!(page.limit_reached);
+    s.close_result(id).unwrap();
+    s.rollback().unwrap();
+    let exact = ExecuteOptions {
+        page_rows: 10,
+        row_limit: 10,
+        ..ExecuteOptions::default()
+    };
+    match s
+        .execute("SELECT generate_series(1,10)", &[], exact)
+        .unwrap()
+    {
+        QueryResult::Rows { page, .. } => {
+            assert!(!page.has_more);
+            assert!(!page.limit_reached);
+        }
+        _ => panic!(),
+    };
+    s.rollback().unwrap();
+    let tiny = ExecuteOptions {
+        max_cell_bytes: 16,
+        max_page_bytes: 1024,
+        ..ExecuteOptions::default()
+    };
+    let error = s
+        .execute("SELECT repeat('x',10000)", &[], tiny)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ValueTooLarge);
+    s.rollback().unwrap();
+    assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+}
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn transaction_visibility_and_close_rollback() {
+    let mut a = session();
+    let mut observer = session();
+    let name = format!(
+        "jdbc_test_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    update(&mut a, &format!("CREATE TABLE {name} (id integer)"));
+    a.set_auto_commit(false).unwrap();
+    update(&mut a, &format!("INSERT INTO {name} VALUES (1)"));
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT count(*) FROM {name}"))[0][0],
+        Value::Int64(0)
+    );
+    assert!(a.set_auto_commit(true).is_err());
+    assert!(a.close(ClosePolicy::RejectIfPending).is_err());
+    a.commit().unwrap();
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT count(*) FROM {name}"))[0][0],
+        Value::Int64(1)
+    );
+    update(&mut a, &format!("INSERT INTO {name} VALUES (2)"));
+    a.rollback().unwrap();
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT count(*) FROM {name}"))[0][0],
+        Value::Int64(1)
+    );
+    update(&mut a, &format!("INSERT INTO {name} VALUES (3)"));
+    a.close(ClosePolicy::RollbackPending).unwrap();
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT count(*) FROM {name}"))[0][0],
+        Value::Int64(1)
+    );
+    update(&mut observer, &format!("DROP TABLE {name}"));
+}
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn cancellation_timeout_and_force_close() {
+    let mut s = session();
+    let cancel = s.cancellation_handle();
+    let start = Instant::now();
+    let worker = thread::spawn(move || {
+        let error = s
+            .execute("SELECT pg_sleep(30)", &[], ExecuteOptions::default())
+            .unwrap_err();
+        (s, error)
+    });
+    thread::sleep(Duration::from_millis(500));
+    let receipt = cancel.cancel().unwrap();
+    assert_eq!(receipt.status, CancelStatus::Requested);
+    let (mut s, error) = worker.join().unwrap();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(rows(&mut s, "SELECT 1")[0][0], Value::Int32(1));
+    let error = s
+        .execute(
+            "SELECT pg_sleep(30)",
+            &[],
+            ExecuteOptions {
+                query_timeout: Duration::from_secs(1),
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Cancelled | ErrorKind::Timeout
+    ));
+    let killer = s.cancellation_handle();
+    let worker = thread::spawn(move || {
+        let error = s
+            .execute("SELECT pg_sleep(30)", &[], ExecuteOptions::default())
+            .unwrap_err();
+        (s, error)
+    });
+    thread::sleep(Duration::from_millis(300));
+    killer.force_close().unwrap();
+    let (s, error) = worker.join().unwrap();
+    assert!(!error.outcome_known);
+    assert_eq!(s.state().connection, ConnectionState::Broken);
+}
+#[test]
+#[ignore = "requires a real PostgreSQL JDBC test database"]
+fn errors_redaction_and_repeated_cleanup() {
+    let (r, d, mut c) = config();
+    c.properties
+        .insert("password".into(), "secret-canary-invalid-password".into());
+    let error = match Session::connect(r, d, c) {
+        Ok(_) => panic!("bad auth accepted"),
+        Err(e) => e,
+    };
+    assert!(!format!("{error:?}").contains("secret-canary"));
+    assert_eq!(error.sql_state.as_deref(), Some("28P01"));
+    for _ in 0..10 {
+        let mut s = session();
+        assert_eq!(rows(&mut s, "SELECT 1")[0][0], Value::Int32(1));
+        let e = s
+            .execute(
+                "SELECT definitely_missing_column",
+                &[],
+                ExecuteOptions::default(),
+            )
+            .unwrap_err();
+        assert_eq!(e.sql_state.as_deref(), Some("42703"));
+        s.close(ClosePolicy::RollbackPending).unwrap();
+    }
+}

@@ -17,7 +17,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             java_path: "java".into(),
-            worker_jar: "worker/build/jdbc-worker.jar".into(),
+            worker_jar: "target/worker/jdbc-worker.jar".into(),
             startup_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(60),
             shutdown_timeout: Duration::from_secs(3),
