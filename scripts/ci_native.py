@@ -103,10 +103,15 @@ def native_run(args):
         def pgpath(p): return str(p).replace('\\', '/').replace("'", "''")
         with (data / 'postgresql.conf').open('a') as config:
             config.write(f"\nlisten_addresses='127.0.0.1'\nport={port}\nssl=on\nssl_cert_file='{pgpath(tls / 'server.crt')}'\nssl_key_file='{pgpath(tls / 'server.key')}'\nssl_min_protocol_version='TLSv1.2'\nlog_min_error_statement=panic\n")
-            if os.name != 'nt': config.write(f"unix_socket_directories='{pgpath(state)}'\n")
+            if os.name != 'nt': config.write("unix_socket_directories=''\n")
         started = False
         try:
-            call([pg / f'pg_ctl{suffix}', '-D', data, '-l', state / 'postgres.log', '-w', '-t', '30', 'start'], quiet=True)
+            try:
+                call([pg / f'pg_ctl{suffix}', '-D', data, '-l', state / 'postgres.log', '-w', '-t', '30', 'start'], quiet=True)
+            except RuntimeError as error:
+                log = state / 'postgres.log'
+                details = log.read_text(errors='replace')[-6000:] if log.exists() else 'No server log created'
+                raise RuntimeError(str(error) + '\n' + details.replace(password, '[REDACTED]')) from error
             started = True
             base_url = f'jdbc:postgresql://localhost:{port}/postgres'
             # Pass TLS settings only through Properties. URL values override those
