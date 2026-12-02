@@ -228,6 +228,35 @@ fn sqlite_cancellation_deadline_and_session_reuse() {
     assert_eq!(error.vendor_code, Some(9));
     assert!(start.elapsed() < Duration::from_secs(3));
     assert_eq!(rows(&mut s, "SELECT 1"), vec![vec![Value::Int32(1)]]);
+    // Exercise cancel during statement setup, before SQLite starts its VM. SQLite can
+    // reset an earlier interrupt; the worker must retain intent until this operation ends.
+    for _ in 0..12 {
+        let control = s.cancellation_handle();
+        let task = thread::spawn(move || {
+            let result = s.execute(
+                sql,
+                &[],
+                ExecuteOptions {
+                    query_timeout: Duration::from_secs(2),
+                    ..ExecuteOptions::default()
+                },
+            );
+            (s, result)
+        });
+        let started = Instant::now();
+        loop {
+            if control.cancel().unwrap().status == CancelStatus::Requested {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+        let (returned, result) = task.join().unwrap();
+        s = returned;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(rows(&mut s, "SELECT 2"), vec![vec![Value::Int32(2)]]);
+    }
     for _ in 0..25 {
         let control = s.cancellation_handle();
         let worker = thread::spawn(move || {

@@ -146,3 +146,11 @@ Windows는 `.exe`, classpath separator, Unicode path, 실행 중 파일 잠금, 
 | R35 | NoSQL/GraphDB JDBC 확장 | T35 | JAR+class+URL 등록 허용, capability Unknown과 SQL/query-language 범위 명시; 실제 driver/DB 없으면 Experimental |
 
 SQLite는 동적 타입·NUMERIC affinity·날짜 storage 규칙이 PostgreSQL과 다르다. DB 자체가 REAL로 저장한 값을 원래 arbitrary-precision decimal이라고 주장하지 않는다. 정확한 decimal 원문이 필요한 경우 TEXT storage와 명시적인 앱 타입 계약을 사용한다. Oracle 특수타입·PL/SQL·Graph query language는 개별 adapter 검증 전 지원 완료로 표시하지 않는다.
+
+## 10. GraphDB 증거 확장 — 기준선 0.3
+
+R36/T36: 공식 Neo4j JDBC full-bundle와 Neo4j 5.x/Java17 실제 로컬 서버로 opt-in SQL→Cypher 번역, scalar·NULL·정수 정밀도, JDBC metadata, commit/rollback 관찰을 검증한다. 서버는 독립 임시 데이터 경로와 loopback listener만 사용한다. driver/server/runtime SHA와 라이선스 출처를 기록하고 제품에 서버를 번들하지 않는다.
+
+R37/T37: native Cypher는 SQL parser 우회를 일반 제공하지 않는다. 안전한 단일 read subset을 구조적으로 검증할 수 있는 경우에만 명시적 별도 API로 제안한다. 그래프 node/relationship/path 시각화와 임의 procedure 실행은 후속 기능이며 scalar projection을 우선한다.
+
+R38/T38: Oracle19c/26ai는 사용자가 제공한 실제 endpoint와 Thin JDBC로 실행하는 opt-in 통합 테스트를 작성한다. 환경 부재는 Pending을 유지하고 driver 로딩/문법 테스트를 서버 검증으로 대체하지 않는다.

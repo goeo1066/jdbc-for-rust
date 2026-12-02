@@ -374,9 +374,8 @@ public final class JdbcWorker {
         result.add("page", page(cursor, cursor.pageRows));
         return result;
       }
-      long count = statement.getLargeUpdateCount();
-      if (statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT)
-          || statement.getLargeUpdateCount() != -1)
+      long count = updateCount(statement);
+      if (statement.getMoreResults() || updateCount(statement) != -1)
         throw new Problem(
             "multiple_results_unsupported",
             "multiple JDBC results are unsupported; side effects may have occurred",
@@ -388,6 +387,17 @@ public final class JdbcWorker {
     }
   }
 
+  // JDBC's no-argument getMoreResults closes the current result and is more widely implemented.
+  // JDBC 4.2 large update counts are optional for older/graph drivers; the int API is exact
+  // over its reported range, and -1 remains "no update count".
+  static long updateCount(Statement statement) throws SQLException {
+    try {
+      return statement.getLargeUpdateCount();
+    } catch (SQLFeatureNotSupportedException | UnsupportedOperationException unsupported) {
+      return statement.getUpdateCount();
+    }
+  }
+
   static void bind(PreparedStatement statement, JsonObject parameter) throws Exception {
     int index = integer(parameter, "index", 1, Integer.MAX_VALUE),
         type = parameter.get("sql_type").getAsInt(),
@@ -396,7 +406,8 @@ public final class JdbcWorker {
     String tag = string(v, "type");
     if (tag.equals("null")) {
       String name = optional(parameter, "type_name");
-      statement.setNull(index, type, name);
+      if (name == null) statement.setNull(index, type);
+      else statement.setNull(index, type, name);
       return;
     }
     JsonElement p = v.get("value");
@@ -415,7 +426,14 @@ public final class JdbcWorker {
           case "timestamp_tz" -> OffsetDateTime.parse(p.getAsString());
           default -> throw new Problem("unsupported", "unsupported parameter type");
         };
-    statement.setObject(index, value, type, scale);
+    try {
+      statement.setObject(index, value, type, scale);
+    } catch (SQLFeatureNotSupportedException unsupported) {
+      // Preserve requested decimal scale and stream-length semantics. For an ordinary
+      // scalar with no scale/length, JDBC's three-argument overload carries the same type.
+      if (scale != 0 || tag.equals("decimal")) throw unsupported;
+      statement.setObject(index, value, type);
+    }
   }
 
   static double parseDouble(String v) {
@@ -519,8 +537,7 @@ public final class JdbcWorker {
       // Additional JDBC results must not disappear behind a successful first result.
       if (c.statement != null && !limited && c.checkMore) {
         c.rows.close();
-        if (c.statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT)
-            || c.statement.getLargeUpdateCount() != -1)
+        if (c.statement.getMoreResults() || updateCount(c.statement) != -1)
           throw new Problem(
               "multiple_results_unsupported",
               "multiple JDBC results are unsupported; side effects may have occurred",
@@ -696,19 +713,26 @@ public final class JdbcWorker {
   }
 
   static ScheduledFuture<?> deadline(Operation operation, long timeout) {
-    if (!product.equals("SQLite") || timeout == 0) return null;
-    return TIMERS.schedule(
+    if (!product.equals("SQLite")) return null;
+    long started = System.nanoTime();
+    // SQLite resets a pre-execution interrupt when its VM starts. Reassert cancellation
+    // only for this active generation until JDBC returns; never target the next query.
+    return TIMERS.scheduleWithFixedDelay(
         () -> {
           synchronized (operation) {
             if (ACTIVE.get() != operation) return;
-            operation.timedOut = true;
+            if (!operation.cancelled && timeout > 0
+                && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= timeout)
+              operation.timedOut = true;
+            if (!operation.cancelled && !operation.timedOut) return;
             try {
               if (operation.statement != null) operation.statement.cancel();
             } catch (SQLException ignored) {
             }
           }
         },
-        timeout,
+        0,
+        25,
         TimeUnit.MILLISECONDS);
   }
 
