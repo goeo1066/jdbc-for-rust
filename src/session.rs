@@ -113,9 +113,13 @@ impl Shared {
             self.active.store(id, Ordering::Release);
         }
         let key = id.to_string();
-        let payload = serde_json::to_vec(&json!({"version":1,"id":key,"op":op,"body":body}))
-            .map_err(|_| self.failure(ErrorKind::Protocol, "cannot encode request", true))?;
-        if payload.len() > self.max_frame {
+        let mut encoder = BudgetWriter::new(self.max_frame, true);
+        if serde_json::to_writer(
+            &mut encoder,
+            &json!({"version":1,"id":key,"op":op,"body":body}),
+        )
+        .is_err()
+        {
             self.active
                 .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
                 .ok();
@@ -125,6 +129,7 @@ impl Shared {
                 true,
             ));
         }
+        let payload = encoder.bytes;
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending.lock().unwrap().insert(key.clone(), tx);
         if active {
@@ -179,12 +184,22 @@ impl Shared {
         Ok(response.get("body").cloned().unwrap_or(json!({})))
     }
 }
+#[derive(Clone, Copy)]
+struct ActiveResult {
+    id: ResultId,
+    page_rows: u32,
+    columns: usize,
+    rows_read: u64,
+    row_limit: u64,
+    max_page_bytes: usize,
+    max_cell_bytes: usize,
+}
 /// A blocking JDBC session. Use on a background thread, not the UI event loop.
 pub struct Session {
     shared: Arc<Shared>,
     generation: u64,
     capabilities: Capabilities,
-    active_result: Option<(ResultId, u32)>,
+    active_result: Option<ActiveResult>,
     max_frame: usize,
 }
 /// Independent control path; a cancellation request is not cancellation completion.
@@ -230,6 +245,10 @@ impl Session {
             || runtime.request_timeout.is_zero()
             || runtime.shutdown_timeout.is_zero()
             || options.connect_timeout.is_zero()
+            || runtime.startup_timeout > Duration::from_secs(300)
+            || runtime.request_timeout > Duration::from_secs(86400)
+            || runtime.shutdown_timeout > Duration::from_secs(60)
+            || options.connect_timeout > Duration::from_secs(300)
         {
             return Err(Error::new(
                 ErrorKind::InvalidArgument,
@@ -252,6 +271,26 @@ impl Session {
                 "only PostgreSQL has a validated SQL dialect adapter",
             ));
         }
+        if driver.jars.len() > 64
+            || driver.class_name.len() > 1024
+            || options.properties.len() > 256
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidArgument,
+                "driver or property count exceeds limit",
+            ));
+        }
+        let mut counter = BudgetWriter::new(runtime.max_frame_bytes.saturating_sub(4096), false);
+        serde_json::to_writer(
+            &mut counter,
+            &(&options.url, &options.properties, &driver.class_name),
+        )
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::InvalidArgument,
+                "connection properties exceed request budget",
+            )
+        })?;
         let mut command = Command::new(&runtime.java_path);
         command
             .arg(format!("-Xmx{}m", runtime.max_heap_mb))
@@ -392,6 +431,8 @@ impl Session {
         };
         if hello.get("version").and_then(Json::as_u64) != Some(1)
             || hello.get("kind").and_then(Json::as_str) != Some("hello")
+            || hello.get("max_frame_bytes").and_then(Json::as_u64)
+                != Some(runtime.max_frame_bytes as u64)
         {
             let _ = shared.force_close();
             return Err(shared.failure(
@@ -436,7 +477,8 @@ impl Session {
             || options.fetch_size > 10_000
             || options.max_cell_bytes == 0
             || options.max_cell_bytes > options.max_page_bytes
-            || options.max_page_bytes + 4096 > self.max_frame
+            || options.max_page_bytes > self.max_frame.saturating_sub(4096)
+            || options.query_timeout > Duration::from_secs(86400)
         {
             return Err(self.shared.failure(
                 ErrorKind::InvalidArgument,
@@ -454,6 +496,35 @@ impl Session {
         parameters: &[Parameter],
         options: ExecuteOptions,
     ) -> Result<QueryResult> {
+        if sql.len() > self.max_frame || parameters.len() > 65_535 {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "SQL or parameter count exceeds request budget",
+                true,
+            ));
+        }
+        for parameter in parameters {
+            if value_bytes(&parameter.value) > self.max_frame
+                || parameter
+                    .type_name
+                    .as_ref()
+                    .is_some_and(|s| s.len() > self.max_frame)
+            {
+                return Err(self.shared.failure(
+                    ErrorKind::InvalidArgument,
+                    "parameter exceeds request budget",
+                    true,
+                ));
+            }
+        }
+        let mut counter = BudgetWriter::new(self.max_frame.saturating_sub(4096), false);
+        serde_json::to_writer(&mut counter, &(sql, parameters)).map_err(|_| {
+            self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "SQL and parameters exceed request budget",
+                true,
+            )
+        })?;
         validate_single_statement(sql).map_err(|mut error| {
             error.session_state = self.state();
             error
@@ -481,9 +552,9 @@ impl Session {
                 .failure(ErrorKind::InvalidArgument, "invalid parameters", true)
         })?;
         let response = self.shared.request("execute", body, self.shared.timeout)?;
-        self.query_result(response, options.page_rows)
+        self.query_result(response, &options)
     }
-    fn query_result(&mut self, response: Json, page_rows: u32) -> Result<QueryResult> {
+    fn query_result(&mut self, response: Json, options: &ExecuteOptions) -> Result<QueryResult> {
         match response.get("kind").and_then(Json::as_str) {
             Some("update") => Ok(QueryResult::Update {
                 affected: response.get("affected").and_then(Json::as_u64),
@@ -511,15 +582,32 @@ impl Session {
                         self.shared
                             .failure(ErrorKind::Protocol, "invalid result page", false)
                     })?;
-                if page.rows.iter().any(|r| r.len() != columns.len()) {
+                if columns.is_empty()
+                    || columns.len() > 4096
+                    || columns
+                        .iter()
+                        .enumerate()
+                        .any(|(i, c)| c.ordinal != i as u32 + 1)
+                {
                     return Err(self.shared.failure(
                         ErrorKind::Protocol,
-                        "row and column metadata length mismatch",
+                        "invalid column ordinals or count",
                         false,
                     ));
                 }
+                let mut active = ActiveResult {
+                    id: result_id,
+                    page_rows: options.page_rows,
+                    columns: columns.len(),
+                    rows_read: 0,
+                    row_limit: options.row_limit,
+                    max_page_bytes: options.max_page_bytes,
+                    max_cell_bytes: options.max_cell_bytes,
+                };
+                self.validate_page(&page, &active, options.page_rows)?;
+                active.rows_read = page.rows_read;
                 if page.has_more {
-                    self.active_result = Some((result_id, page_rows));
+                    self.active_result = Some(active);
                 }
                 Ok(QueryResult::Rows {
                     result_id,
@@ -533,14 +621,15 @@ impl Session {
         }
     }
     pub fn fetch(&mut self, result: ResultId, page_rows: u32) -> Result<Page> {
-        if result.generation != self.generation || self.active_result.map(|r| r.0) != Some(result) {
+        if result.generation != self.generation || self.active_result.map(|r| r.id) != Some(result)
+        {
             return Err(self.shared.failure(
                 ErrorKind::InvalidArgument,
                 "result does not belong to this active session",
                 true,
             ));
         }
-        if page_rows == 0 || page_rows > self.active_result.unwrap().1 {
+        if page_rows == 0 || page_rows > self.active_result.unwrap().page_rows {
             return Err(self.shared.failure(
                 ErrorKind::InvalidArgument,
                 "fetch page exceeds initial page row budget",
@@ -558,9 +647,10 @@ impl Session {
                     self.shared
                         .failure(ErrorKind::Protocol, "invalid fetched page", false)
                 })?;
-                if !page.has_more {
-                    self.active_result = None;
-                }
+                let mut active = self.active_result.unwrap();
+                self.validate_page(&page, &active, page_rows)?;
+                active.rows_read = page.rows_read;
+                self.active_result = if page.has_more { Some(active) } else { None };
                 Ok(page)
             }
             Err(error) => {
@@ -568,6 +658,28 @@ impl Session {
                 Err(error)
             }
         }
+    }
+    fn validate_page(&self, page: &Page, active: &ActiveResult, page_rows: u32) -> Result<()> {
+        let mut counter = BudgetWriter::new(active.max_page_bytes, false);
+        let bad_size = serde_json::to_writer(&mut counter, &page.rows).is_err();
+        if bad_size
+            || page.rows.len() > page_rows as usize
+            || page.rows.iter().any(|row| {
+                row.len() != active.columns
+                    || row.iter().any(|v| value_bytes(v) > active.max_cell_bytes)
+            })
+            || active.rows_read.checked_add(page.rows.len() as u64) != Some(page.rows_read)
+            || page.rows_read > active.row_limit
+            || (page.has_more && (page.rows.is_empty() || page.rows_read >= active.row_limit))
+            || (page.limit_reached && (page.has_more || page.rows_read != active.row_limit))
+        {
+            return Err(self.shared.failure(
+                ErrorKind::Protocol,
+                "result page violates row, byte, progress or limit contract",
+                false,
+            ));
+        }
+        Ok(())
     }
     pub fn close_result(&mut self, result: ResultId) -> Result<()> {
         if result.generation != self.generation {
@@ -577,8 +689,8 @@ impl Session {
                 true,
             ));
         }
-        if let Some((active, _)) = self.active_result {
-            if active != result {
+        if let Some(active) = self.active_result {
+            if active.id != result {
                 return Err(self.shared.failure(
                     ErrorKind::InvalidArgument,
                     "stale result handle",
@@ -609,7 +721,7 @@ impl Session {
         let mut body = self.options(&options)?;
         body["request"] = serde_json::to_value(request).unwrap();
         let response = self.shared.request("metadata", body, self.shared.timeout)?;
-        self.query_result(response, options.page_rows)
+        self.query_result(response, &options)
     }
     fn transaction(&mut self, op: &str, body: Json) -> Result<()> {
         if self.active_result.is_some() {
@@ -665,6 +777,51 @@ impl Drop for Session {
         }
     }
 }
+fn value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Text(s)
+        | Value::Decimal(s)
+        | Value::Date(s)
+        | Value::Time(s)
+        | Value::Timestamp(s)
+        | Value::TimestampTz(s) => s.len(),
+        Value::Bytes(bytes) => bytes.len(),
+        _ => 0,
+    }
+}
+struct BudgetWriter {
+    bytes: Vec<u8>,
+    written: usize,
+    limit: usize,
+    retain: bool,
+}
+impl BudgetWriter {
+    fn new(limit: usize, retain: bool) -> Self {
+        Self {
+            bytes: Vec::new(),
+            written: 0,
+            limit,
+            retain,
+        }
+    }
+}
+impl Write for BudgetWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let size = self
+            .written
+            .checked_add(bytes.len())
+            .filter(|n| *n <= self.limit)
+            .ok_or_else(|| std::io::Error::other("JSON byte budget exceeded"))?;
+        if self.retain {
+            self.bytes.extend_from_slice(bytes);
+        }
+        self.written = size;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 fn duration_ms(duration: Duration) -> Result<u64> {
     u64::try_from(duration.as_millis())
         .map_err(|_| Error::new(ErrorKind::InvalidArgument, "timeout too large"))
@@ -681,11 +838,17 @@ fn read_frame(reader: &mut impl Read, max: usize) -> std::io::Result<Json> {
     }
     let mut payload = vec![0; length];
     reader.read_exact(&mut payload)?;
-    serde_json::from_slice(&payload)
+    crate::protocol::decode(&payload)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSON frame"))
 }
 pub fn validate_single_statement(sql: &str) -> Result<()> {
     use sqlparser::ast::Statement;
+    if sql.len() > 8 * 1024 * 1024 {
+        return Err(Error::new(
+            ErrorKind::InvalidArgument,
+            "SQL exceeds parser byte limit",
+        ));
+    }
     use sqlparser::tokenizer::{Token, Tokenizer};
     let dialect = sqlparser::dialect::PostgreSqlDialect {};
     let tokens = Tokenizer::new(&dialect, sql)
@@ -711,6 +874,7 @@ pub fn validate_single_statement(sql: &str) -> Result<()> {
     }
     let statements = sqlparser::parser::Parser::new(&dialect)
         .with_tokens(adapted)
+        .with_recursion_limit(64)
         .parse_statements()
         .map_err(|_| {
             Error::new(
