@@ -35,6 +35,10 @@ fn connect() -> Session {
             properties.insert("oracle.net.ssl_server_cert_dn".into(), dn);
         }
     }
+    if let Ok(pem_uri) = env::var("JDBC_TEST_ORACLE_PEM") {
+        properties.insert("oracle.net.wallet_location".into(), pem_uri);
+        properties.insert("oracle.net.ssl_server_dn_match".into(), "true".into());
+    }
     Session::connect(
         runtime,
         driver,
