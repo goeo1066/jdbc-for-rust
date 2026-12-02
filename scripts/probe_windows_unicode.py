@@ -137,6 +137,7 @@ def main():
     shutil.copytree(bundle, original)
     mt = sorted(Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')).glob('Windows Kits/10/bin/*/x64/mt.exe'))[-1]
     report = {'research_only': True, 'system_configuration_changed': False, 'baseline_bundle_bytes': sum(p.stat().st_size for p in original.rglob('*') if p.is_file())}
+    report['baseline_java_worker_bytes'] = sum(p.stat().st_size for folder in ('runtime', 'worker') for p in (original/folder).rglob('*') if p.is_file())
     report['manifest_patch'] = patch_manifest(original / 'runtime/bin/java.exe', mt)
     acp_source = STATE/'acp.rs'
     acp_source.write_text('#[link(name="kernel32")] unsafe extern "system" { fn GetACP() -> u32; } fn main() { println!("{}", unsafe { GetACP() }); }')
@@ -154,6 +155,7 @@ def main():
     def checkpoint():
         output.write_text(json.dumps(report, indent=2)+'\n')
     checkpoint()
+    print('Native process ACP:', report['original_process_acp'], '=>', report['manifest_process_acp'], flush=True)
     for name, path in [('manifest_ascii', original), ('manifest_unicode', unicode_copy), ('manifest_emoji', emoji_copy)]:
         diagnostic = subprocess.run([str(path/'runtime/bin/java.exe'), '-XshowSettings:properties', '-version'], env=clean_env(), cwd=STATE, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
         report[name+'_launcher_only'] = {'exit_code': diagnostic.returncode, 'diagnostics_without_credentials': diagnostic.stderr.decode('utf-8', errors='replace')[-4000:]}
