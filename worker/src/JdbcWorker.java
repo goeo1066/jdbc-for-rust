@@ -152,14 +152,14 @@ public final class JdbcWorker {
         try{Statement statement=rows.getStatement();operation.statement=statement;cursor=new Cursor(rows,statement,body);cursor.checkMore=false;JsonObject result=object("kind","rows","result_id",cursor.id,"columns",cursor.columns);result.add("page",page(cursor,cursor.pageRows));return result;}catch(Exception e){rows.close();throw e;}
     }
     static JsonObject page(Cursor c,int count)throws Exception {
-        JsonArray result=new JsonArray();int bytes=0;boolean more=false,limited=false;
+        JsonArray result=new JsonArray();int bytes=2;boolean more=false,limited=false;
         while(result.size()<count&&c.count<c.rowLimit){
             JsonArray row=c.lookahead;c.lookahead=null;
             if(row==null){if(!c.rows.next()){c.end=true;break;}row=row(c);}
             int size=GSON.toJson(row).getBytes(StandardCharsets.UTF_8).length;
-            if(size>c.maxPage)throw new Problem("value_too_large","row exceeds page byte budget");
-            if(bytes+size>c.maxPage){c.lookahead=row;break;}
-            result.add(row);bytes+=size;c.count++;
+            if(size+2>c.maxPage)throw new Problem("value_too_large","row exceeds page byte budget");
+            if(bytes+size+(result.isEmpty()?0:1)>c.maxPage){c.lookahead=row;break;}
+            bytes+=size+(result.isEmpty()?0:1);result.add(row);c.count++;
         }
         if(!c.end&&c.lookahead==null){if(c.rows.next())c.lookahead=row(c);else c.end=true;}
         more=c.lookahead!=null;limited=c.count>=c.rowLimit&&more;
@@ -193,7 +193,7 @@ public final class JdbcWorker {
             default->throw new Problem("unsupported","unsupported JDBC SQL type: "+type);
         }
         if(rows.wasNull()||value==null)return object("type","null");
-        if(value instanceof String text&&text.getBytes(StandardCharsets.UTF_8).length>max*2L)throw new Problem("value_too_large","cell exceeds byte budget");
+        if(value instanceof String text&&!tag.equals("bytes")&&text.getBytes(StandardCharsets.UTF_8).length>max)throw new Problem("value_too_large","cell exceeds byte budget");
         return object("type",tag,"value",value);
     }
     static byte[] limitedBytes(InputStream stream,int max)throws Exception {try(stream){byte[] bytes=stream.readNBytes(max+1);if(bytes.length>max)throw new Problem("value_too_large","binary cell exceeds byte budget");return bytes;}}
