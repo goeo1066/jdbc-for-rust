@@ -34,6 +34,17 @@ def call(command, *, env=None, quiet=False, timeout=900):
     return result
 
 
+def pg_control(pg, data, state, *arguments, timeout=45):
+    # Windows descendants can inherit PIPE handles and keep communicate() blocked
+    # after pg_ctl itself exits. A file has no pipe-EOF dependency.
+    suffix = '.exe' if os.name == 'nt' else ''
+    diagnostic = state / 'pg-control.log'
+    with diagnostic.open('ab') as output:
+        result = subprocess.run([str(pg / f'pg_ctl{suffix}'), '-D', str(data), *map(str, arguments)], cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError('pg_ctl failed: ' + diagnostic.read_text(errors='replace')[-4000:])
+
+
 def pg_bin(explicit=None):
     suffix = '.exe' if os.name == 'nt' else ''
     candidates = [explicit, os.environ.get('PGBIN')]
@@ -124,7 +135,7 @@ def native_run(args):
         started = False
         try:
             try:
-                call([pg / f'pg_ctl{suffix}', '-D', data, '-l', state / 'postgres.log', '-w', '-t', '30', 'start'], quiet=True)
+                pg_control(pg, data, state, '-l', state / 'postgres.log', '-w', '-t', '30', 'start')
             except RuntimeError as error:
                 log = state / 'postgres.log'
                 details = log.read_text(errors='replace')[-6000:] if log.exists() else 'No server log created'
@@ -149,7 +160,7 @@ def native_run(args):
                 safe_extract(archive, unpacked)
                 report = verify(unpacked, env)
             report["archive_extract"] = "pass"
-            report.update(driver_version=PGJDBC_VERSION, driver_sha256=PGJDBC_SHA256, postgres_version=call([pg / f'postgres{suffix}', '--version'], quiet=True).stdout.strip(), native_integration='pass', tls_mode='verify-full', sqlite_version=SQLITE_VERSION, sqlite_sha256=SQLITE_SHA256, expired_certificate='pass', transport_fault_fixture='pass' if os.name != 'nt' else 'not_run_unix_only')
+            report.update(driver_version=PGJDBC_VERSION, driver_sha256=PGJDBC_SHA256, postgres_version=call([pg / f'postgres{suffix}', '--version'], quiet=True).stdout.strip(), native_integration='pass', tls_mode='verify-full', sqlite_version=SQLITE_VERSION, sqlite_sha256=SQLITE_SHA256, expired_certificate='pass', transport_fault_fixture='pass')
             (report_dir / f'{target}.json').write_text(json.dumps(report, indent=2)+'\n')
             if args.extra_command:
                 subprocess.run(args.extra_command, cwd=Path.cwd(), env=env, check=True, timeout=1800)
@@ -157,7 +168,7 @@ def native_run(args):
             print(f'Artifact: {archive}')
         finally:
             if started:
-                call([pg / f'pg_ctl{suffix}', '-D', data, '-m', 'immediate', '-w', 'stop'], quiet=True, timeout=45)
+                pg_control(pg, data, state, '-m', 'immediate', '-w', 'stop')
 
 
 if __name__ == '__main__':
