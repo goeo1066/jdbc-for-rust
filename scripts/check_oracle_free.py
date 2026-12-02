@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Run Oracle Free in a disposable x86_64 Linux Docker container."""
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+IMAGE = "container-registry.oracle.com/database/free@sha256:51836f712638fff7fd6d9cf8fe2d8cc91b3bd910aaad30292eb9c58935cbce5f"
+DRIVER = "https://repo.maven.apache.org/maven2/com/oracle/database/jdbc/ojdbc17/23.26.4.0.0/ojdbc17-23.26.4.0.0.jar"
+DIGEST = "2ba32dbf0a3a51f5690416c1225f26a5f9c190589bf9a23c8c1b54b9aaef167e"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    password = "DbAa3" + secrets.token_hex(18)
+    env = dict(os.environ, ORACLE_PWD=password)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::add-mask::{password}", flush=True)
+    name = "jdbc-free-" + secrets.token_hex(8)
+    with tempfile.TemporaryDirectory(prefix="jdbc-oracle-") as directory:
+        jar = Path(directory, "ojdbc17.jar")
+        urllib.request.urlretrieve(DRIVER, jar)
+        if hashlib.sha256(jar.read_bytes()).hexdigest() != DIGEST:
+            raise ValueError("Oracle driver checksum mismatch")
+        subprocess.run(["docker", "pull", IMAGE], check=True, timeout=600)
+        try:
+            subprocess.run(["docker", "run", "-d", "--name", name, "-p", "127.0.0.1::1521", "-e", "ORACLE_PWD", IMAGE], env=env, check=True)
+            for _ in range(120):
+                status = subprocess.check_output(["docker", "inspect", "-f", "{{.State.Health.Status}}", name], text=True).strip()
+                if status == "healthy":
+                    break
+                time.sleep(5)
+            else:
+                raise RuntimeError("Oracle Free did not become healthy")
+            # The temporary application user has only the permissions required by the test.
+            sql = f"""whenever sqlerror exit failure
+alter session set container=FREEPDB1;
+create user jdbc_matrix identified by "{password}" quota 10M on users;
+grant create session, create table to jdbc_matrix;
+select banner_full from v$version;
+exit
+"""
+            result = subprocess.run(["docker", "exec", "-i", name, "sqlplus", "-s", "/ as sysdba"], text=True, input=sql, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            print(result.stdout.replace(password, "[redacted]"))
+            result.check_returncode()
+            port = subprocess.check_output(["docker", "port", name, "1521/tcp"], text=True).strip().rsplit(":", 1)[1]
+            env.update(JDBC_TEST_ORACLE_JAR=str(jar), JDBC_TEST_ORACLE_URL=f"jdbc:oracle:thin:@//127.0.0.1:{port}/FREEPDB1", JDBC_TEST_ORACLE_USER="jdbc_matrix", JDBC_TEST_ORACLE_PASSWORD=password, JDBC_TEST_JAVA=str(Path(env["JAVA_HOME"], "bin/java")), JDBC_TEST_WORKER=str(ROOT / "target/worker/jdbc-worker.jar"))
+            subprocess.run(["cargo", "test", "--locked", "--test", "oracle", "--", "--ignored", "--test-threads=1"], env=env, cwd=ROOT, check=True, timeout=600)
+        finally:
+            subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, check=False)
+
+
+if __name__ == "__main__":
+    main()

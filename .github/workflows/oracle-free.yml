@@ -1,0 +1,24 @@
+name: Oracle Free JDBC compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/feature/oracle-ci']
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build JDBC worker
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+          python3 scripts/build-worker.py
+      - name: Run real Oracle tests on a disposable loopback database
+        run: python3 scripts/check_oracle_free.py
