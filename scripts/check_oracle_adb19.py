@@ -32,7 +32,7 @@ def main():
         sp.run(["docker", "pull", IMAGE], check=True, timeout=900)
         try:
             # Oracle's ADB Free filesystem requires FUSE inside the disposable runner.
-            sp.run(["docker", "run", "-d", "--name", name, "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "-p", "127.0.0.1::1522", "-e", "WORKLOAD_TYPE=ATP", "-e", "ADMIN_PASSWORD", "-e", "WALLET_PASSWORD", IMAGE], env=env, check=True)
+            sp.run(["docker", "run", "-d", "--name", name, "--hostname", "localhost", "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "-p", "127.0.0.1::1522", "-e", "WORKLOAD_TYPE=ATP", "-e", "ADMIN_PASSWORD", "-e", "WALLET_PASSWORD", IMAGE], env=env, check=True)
             for _ in range(150):
                 ready = sp.run(["docker", "exec", name, "test", "-s", WALLET + "/adb_container.cert"])
                 if ready.returncode == 0:
