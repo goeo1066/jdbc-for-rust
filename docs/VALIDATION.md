@@ -222,3 +222,7 @@ is separate: run46934195266 remained under Windows launcher investigation at
 this recording, so native/package rows are not silently promoted. Multi-hour
 soak, broad metadata escaping, all vendor types, Oracle26TCPS and GraphTLS remain
 separate evidence requirements. A design goal or workflow file is not a PASS.
+
+The cleaned-up matrix helper was separately executed against PostgreSQL19.0
+at80b162e:7JDBC+1TLS tests passed in110.75s; source/worker guards
+and stop/cleanup succeeded. The original ten-version evidence remains0bf1846.

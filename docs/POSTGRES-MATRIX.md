@@ -23,3 +23,11 @@ version, source/driver/worker hashes and elapsed time. The script reuses native
 CI's pg_control helper (file-backed output avoids Windows inherited-pipe hangs)
 and workspace temporary-directory ACL handling. This script cleanup is separate
 from the frozen ten-version run, which used the earlier script at0bf1846.
+
+Refactored-script validation: PostgreSQL19.0 ran seven JDBC tests and one TLS
+test successfully in110.75s at source`80b162e5182102e573823c67ca7a693dece6912a` with
+the earlier frozen worker checksum. Expected-source and expected-worker guards
+passed, the checkout stayed clean and the disposable cluster stopped. This is
+a separate script regression, not a replacement identity for the ten-version
+0bf1846 evidence. Windows-specific execution of this refactored helper remains
+separate from reusing native CI's tested ACL/control implementation.

@@ -42,7 +42,8 @@ coverage. See [setup and constraints](NEO4J-AND-ORACLE-TESTING.md).
 
 | Artifact | SHA-256 | Distribution |
 |---|---|---|
-| pgJDBC 42.7.13 | `6e0e4cc2d8cae902084f8a2b18728b073a6fd9d1f87c9d8bff8f298c18185b93` | User-provided existing unmodified JAR; not committed |
+| pgJDBC42.7.15 | `9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881` | Current frozen10–19 matrix artifact, official Maven pin; not committed |
+| pgJDBC 42.7.13 (historical) | `6e0e4cc2d8cae902084f8a2b18728b073a6fd9d1f87c9d8bff8f298c18185b93` | User-provided existing unmodified JAR; not committed |
 | Xerial SQLite JDBC 3.54.1.0 | `f8dce420a6016278497f4f0560f65602b9db858de141b541cf91a4644ebe4639` | Official Maven artifact, checksum verified; not committed |
 | Neo4j JDBC full-bundle6.15.1 | `ac5292a6e10341b34d2a6338a1cd36c4f8eba537303fa3b8df051ad3ec5cfadc` | Official Maven artifact; not committed or bundled |
 | Gson 2.15.0 | `96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d` | Worker dependency; build script pins checksum and copies Apache-2.0 license |
