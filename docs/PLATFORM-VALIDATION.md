@@ -4,19 +4,24 @@ Evidence is recorded by test layer and architecture. A workflow definition is no
 
 ## Current recorded observations — 2026-12-03
 
+Both native jobs passed at immutable commit
+`3d1392a7cb98e174ba91c42267fedce4bdc77b9e` in
+[run46935225583](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46935225583).
+
 | Test | macOS ARM64 | Windows x64 | Evidence |
 |---|---|---|---|
-| Verified Temurin17 archive download | PASS | Metadata/checksum inspected only | API + release checksum comparison |
-| Native Java17 runtime image with selected modules | PASS | NOT RUN | Local jlink exit0; bundled java17.0.21.1+2 |
-| Packaging boundary unit tests | PASS (7 tests) | NOT RUN | `python -m unittest discover -s tests -p 'platform_*.py' -v` |
-| PostgreSQL psql TLS verify-full | PASS (local test cluster) | NOT RUN | Correct CA succeeds; wrong CA/hostname rejected |
-| Rust→Java→pgJDBC connection | PASS, debug smoke + pgJDBC42.7.13 + TLS verify-full | NOT RUN | Local packaged Rust smoke, PostgreSQL19 |
-| Relocated packaged Rust smoke | PASS with debug smoke executable | NOT RUN | Unicode/space path, empty cwd, system Java disabled; release build still pending |
-| Native CI workflow | Authored, not run | Authored, not run | `.github/workflows/native.yml` |
-| Clean machine with no Java installed | NOT RUN | NOT RUN | Separate installation gate |
-| Platform signing | NOT RUN | NOT RUN | unsigned developer artifacts only |
-
-The library/runtime agent maintains functional test results separately. Update this table with concrete workflow run URLs or command evidence after integration; do not retain outdated `NOT RUN` if tests have actually passed.
+| Verified Temurin17 archive and jlink runtime | PASS | PASS | SHA256-pinned17.0.21.1+2; native runtime package |
+| Packaging boundary unit tests | PASS,7 tests | PASS,7 tests | Native CI |
+| Rust→Java→pgJDBC functional integration | PASS,7 tests | PASS,7 tests | pgJDBC42.7.15; real PostgreSQL, TLS verify-full |
+| SQLite native JDBC integration | PASS,4 tests | PASS,4 tests | Native extraction, Unicode DB filename, cancel/rollback |
+| CA, hostname and expired-certificate rejection | PASS | PASS | Actual pgJDBC connection errors, not skipped tests |
+| Transport fault and process cleanup | PASS | PASS | Deadline, EOF, malformed frames, force close and reaping |
+| Windows worker without console window | Not applicable | PASS | Native GetConsoleWindow fixture, IPC retained |
+| Unicode worker/driver and >260-character driver path | PASS | PASS | Real TLS query; Windows relative SQLite cwd preserved |
+| Release bundle, empty cwd, no system Java in PATH, SELECT | PASS | PASS | Archive extraction and immutable inventory verified |
+| Unicode runtime installation | PASS | UNSUPPORTED, observed failure | Java17 Windows launcher DLL lookup fails; ASCII/space install passes |
+| Clean desktop with no Java installed | NOT RUN | NOT RUN | PATH isolation is not a clean desktop installation |
+| Platform signing | NOT RUN | NOT RUN | Unsigned developer artifacts only |
 
 ## Automatic evidence output
 
@@ -26,12 +31,9 @@ The packaging helper tests check archive traversal, ZIP symlinks, corrupted down
 
 ## Required next gates
 
-1. Merge the runtime implementation, then execute both native CI jobs.
-2. Inspect Windows process cleanup, Unicode paths, and exact error output.
-3. Run JDBC TLS success/failure through the Rust API, not only psql.
-4. Verify cancellation, timeout, transaction recovery, bounded result memory, and resource lifetimes through the runtime integration suite.
-5. Download and launch the exact produced client artifact on each clean target desktop.
-6. Sign/notarize only when suitable credentials are explicitly configured; do not bypass OS trust controls.
+1. Download and launch the exact produced client artifact on each clean target desktop.
+2. Complete GUI/IME and credential-store acceptance separately from library evidence.
+3. Sign/notarize only when suitable credentials are explicitly configured; do not bypass OS trust controls.
 
 CI triggers are push, pull request, and manual invocation. No daily checks or automatic modification schedules are configured.
 
