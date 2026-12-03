@@ -29,8 +29,8 @@ Oracle CI uses Temurin17.0.21+2 Linux tooling and builds a reduced JRE from the
 product module list. This is distinct from the local macOS17.0.21.1+2 matrix and
 from proving each native Oracle endpoint. SHA/version/module evidence is attached
 by the successful CI fixture scripts.100 repeated close cycles and no failure do
-not by themselves measure server open-cursor statistics; direct server cursor/RSS
-baseline instrumentation remains an additional resource gate.
+not by themselves measure server open-cursor statistics; the later Linux resource fixture section records the measured baseline and the
+19c permission limitation.
 
 ## Faults and implementation corrections
 
@@ -103,5 +103,19 @@ ORA-01031 is reported as unavailable, not as a measured cursor pass.
 Linux `/proc` records worker VmRSS before/after (observation only; no deterministic
 JVM RSS bound), and requires worker PID removal within five seconds of Session
 drop. JSON observations join the existing CI evidence artifact. No production
-permissions, API or worker implementation changes. Actual results are pending
-the new fixture CI; native-OS Oracle endpoint coverage remains separate.
+permissions, API or worker implementation changes. Actual source `0494a68` results:
+
+| Isolated Linux endpoint | Open cursors before → after | Worker RSS KiB before → after | Worker reaped | CI |
+| --- | --- | --- | --- | --- |
+| Oracle 26ai Free | 4 → 4 | 106192 → 113988 | yes | [11 tests](https://github.com/goeo1066/jdbc-for-rust/actions/runs/47087202925) |
+| Oracle 19c ADB | unavailable | 108128 → 122748 | yes | [12 tests + PEM test](https://github.com/goeo1066/jdbc-for-rust/actions/runs/47087203001) |
+
+The19c JDBC_MATRIX account returned ORA-00942 / SQLState42000 for the session
+statistic query. Its evidence explicitly sets `server_statistics_measured=false`
+and cursor counts to null. No additional19c system privileges were assumed or
+granted; server cursor stability there remains unverified. Both endpoints used
+10 warmup cycles then100 measured cycles. These RSS observations do not establish
+a heap/leak bound. Native-OS Oracle endpoint coverage remains separate.
+[Native macOS/Windows regression CI](https://github.com/goeo1066/jdbc-for-rust/actions/runs/47087202924)
+also passed on this fixture revision. Production `src/` and `worker/` are unchanged
+from `dd05b97870eb958618fb6c6b80f2ccb813e0fd54`.
