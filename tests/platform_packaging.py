@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -65,6 +66,31 @@ class ArchiveBoundaryTests(unittest.TestCase):
 
 
 class BundleBoundaryTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS permission contract')
+    def test_shared_permissions_survive_zip_without_changing_private_inputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            private = root / 'private.jar'
+            private.write_bytes(b'worker')
+            private.chmod(0o600)
+            staging = root / 'staging'
+            (staging / 'worker').mkdir(parents=True, mode=0o700)
+            shutil.copy2(private, staging / 'worker/jdbc-worker.jar')
+            (staging / 'worker/legal-copy').symlink_to('jdbc-worker.jar')
+            (staging / 'runtime/bin').mkdir(parents=True)
+            (staging / 'runtime/bin/java').write_bytes(b'executable fixture')
+            (staging / 'runtime/bin/java').chmod(0o711)
+            packaging.normalize_macos_bundle_permissions(staging)
+            self.assertFalse((staging / 'worker/legal-copy').is_symlink())
+            self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+            archive = shutil.make_archive(str(root / 'bundle'), 'zip', staging)
+            extracted = root / 'extracted'
+            packaging.safe_extract(archive, extracted)
+            self.assertEqual(packaging.verify_macos_bundle_permissions(extracted), 'pass')
+            (extracted / 'worker/jdbc-worker.jar').chmod(0o600)
+            with self.assertRaisesRegex(RuntimeError, 'permissions'):
+                packaging.verify_macos_bundle_permissions(extracted)
+
     def test_inventory_change_rejected_before_executing(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -81,6 +107,7 @@ class BundleBoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'manifest.json').write_text(json.dumps({'files_sha256': {}}))
+            packaging.normalize_macos_bundle_permissions(root)
             with self.assertRaisesRegex(RuntimeError, 'Required integration input'):
                 verify_bundle.verify(root, {'PATH': ''})
 

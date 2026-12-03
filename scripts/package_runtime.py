@@ -112,6 +112,44 @@ def inventory(root):
     return {p.relative_to(root).as_posix(): sha256(p) for p in sorted(root.rglob('*')) if p.is_file() and p.name != 'manifest.json'}
 
 
+def macos_bundle_mode(relative, is_directory=False):
+    """Public package permissions; private build inputs are never changed."""
+    path = Path(relative).as_posix()
+    executable = path.startswith('runtime/bin/') or path in ('bin/jdbc-smoke', 'runtime/lib/jspawnhelper', 'runtime/lib/jexec')
+    return 0o755 if is_directory or executable else 0o644
+
+
+def normalize_macos_bundle_permissions(root):
+    if platform.system() != 'Darwin':
+        return
+    root = Path(root)
+    root.chmod(0o755)
+    for path in root.rglob('*'):
+        if path.is_symlink():
+            # jlink legal notices use internal file links. Materialize those
+            # inside staging so archives/installers agree on their permissions.
+            target = path.resolve()
+            if not target.is_relative_to(root.resolve()) or not target.is_file():
+                raise RuntimeError('Staged bundle link must target an internal regular file')
+            data = target.read_bytes()
+            path.unlink()
+            path.write_bytes(data)
+        path.chmod(macos_bundle_mode(path.relative_to(root), path.is_dir()))
+
+
+def verify_macos_bundle_permissions(root):
+    if platform.system() != 'Darwin':
+        return 'not_applicable'
+    root = Path(root)
+    # The extraction destination belongs to the caller (often a private temp
+    # directory). Verify every archived child, not that caller-owned directory.
+    for path in root.rglob('*'):
+        expected = macos_bundle_mode(path.relative_to(root), path.is_dir())
+        if path.is_symlink() or path.stat().st_mode & 0o7777 != expected:
+            raise RuntimeError('macOS bundle permissions differ from shared-install policy')
+    return 'pass'
+
+
 def build_bundle(java_home, worker_dir, output, *, allow_unverified_jdk=False, smoke_binary=None):
     java_home, worker_dir, output = (Path(p).resolve() for p in (java_home, worker_dir, output))
     target = host_target()
@@ -154,6 +192,7 @@ def build_bundle(java_home, worker_dir, output, *, allow_unverified_jdk=False, s
             'signing': 'unsigned developer artifact', 'files_sha256': inventory(output),
         }
         (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        normalize_macos_bundle_permissions(output)
     except BaseException:
         shutil.rmtree(output)
         raise
