@@ -1,0 +1,57 @@
+name: Publish verified developer preview
+on:
+  push:
+    tags: ['v*-alpha.*', 'v*-beta.*', 'v*-rc.*']
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Locate successful native validation for the tagged source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          for attempt in $(seq 1 150); do
+            run=$(gh run list --workflow native.yml --commit "$sha" --status success --limit 10 --json databaseId --jq '.[0].databaseId // empty')
+            if test -n "$run"; then
+              echo "NATIVE_RUN=$run" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "No successful native workflow matched the tagged source revision." >&2
+          exit 1
+      - name: Download both native packages from the same run
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p downloads release
+          gh run download "$NATIVE_RUN" -n jdbc-runtime-aarch64-apple-darwin -D downloads/mac
+          gh run download "$NATIVE_RUN" -n jdbc-runtime-x86_64-pc-windows-msvc -D downloads/win
+          for platform in mac win; do
+            mapfile -t bundles < <(find "downloads/$platform" -name '*.zip' -type f)
+            test "${#bundles[@]}" -eq 1
+            cp "${bundles[0]}" release/
+          done
+          python scripts/verify_release.py --tag "$RELEASE_TAG" --source-commit "$(git rev-parse HEAD)" release/*.zip
+          cd release
+          test "$(find . -name '*.zip' | wc -l)" -eq 2
+          sha256sum *.zip > SHA256SUMS
+      - name: Publish prerelease and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n\n%s\n\n%s\n' 'Unsigned developer preview for Apple Silicon macOS and x64 Windows.' "The packages were built and tested from this tag's source in https://github.com/$GH_REPO/actions/runs/$NATIVE_RUN." 'See the repository validation reports for database compatibility and remaining manual checks.' > notes.md
+          gh release create "$RELEASE_TAG" release/*.zip release/SHA256SUMS --verify-tag --prerelease --title "JDBC for Rust $RELEASE_TAG" --notes-file notes.md

@@ -1,0 +1,29 @@
+{
+  "source": "fedf5ee288160b9ccebf50f2ce92174b18c52cf0",
+  "platform": "macOS arm64",
+  "postgresql": "19.0",
+  "pgjdbc": "42.7.13",
+  "java_runtime": "Temurin 17.0.21.1+2",
+  "binary_sha256": "f9f640a568ded32c9d6162063382af6028acbed8eb4b1079bf156fbf2b987207",
+  "worker_sha256": "6e03cec461258445a98c9e5d8462c9c46fb3bc25de7080b54db7e1e8d3a12686",
+  "cancellations": 4446,
+  "elapsed_seconds": 13200,
+  "event": "completed",
+  "iterations": 88936,
+  "max_cancel_ms": 605,
+  "unexpected_errors": 0,
+  "worker_recycles": 889,
+  "samples": 1271,
+  "max_supervisor_rss_kib": 7280,
+  "max_combined_workers_rss_kib": 439808,
+  "max_workers": 2,
+  "observer_final": {
+    "client_backends": 1,
+    "idle_in_transaction": 0,
+    "owned_soak_tables": 0
+  },
+  "later_isolated_server_check": {
+    "at_utc": "2026-12-03T00:56:00Z",
+    "other_client_backends": 0
+  }
+}
