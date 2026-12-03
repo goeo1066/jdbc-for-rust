@@ -89,3 +89,19 @@ classified as Cancelled only when the exception chain contains vendor 1013 or th
 is retained. A deterministic wrapped-error fixture and the actual Oracle suites
 cover this correction; generic ORA-00604 remains an SQL error. These passes do not
 expand the native Oracle endpoint/resource-measurement scope described above.
+
+## Additional Linux resource fixture gate
+
+The isolated Oracle fixture now measures `opened cursors current` for the same
+JDBC session after 10 warmup calls and after 100 further partial-fetch/explicit
+cursor-close/producer-close cycles. A bounded allowance of eight cursors covers
+server/driver cache effects; this detects linear per-call leaks, not all possible
+long-term resource growth. Free grants only the two statistic views to its
+disposable test schema. ADB19 uses its available view permissions: ORA-00942 or
+ORA-01031 is reported as unavailable, not as a measured cursor pass.
+
+Linux `/proc` records worker VmRSS before/after (observation only; no deterministic
+JVM RSS bound), and requires worker PID removal within five seconds of Session
+drop. JSON observations join the existing CI evidence artifact. No production
+permissions, API or worker implementation changes. Actual results are pending
+the new fixture CI; native-OS Oracle endpoint coverage remains separate.

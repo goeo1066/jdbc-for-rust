@@ -967,3 +967,137 @@ fn oracle_callable_deadline_and_force_close_never_replay() {
     let mut fresh = connect();
     assert_eq!(rows(&mut fresh, "SELECT 1 FROM dual").len(), 1);
 }
+
+/// Linux CI only: observe the isolated worker and this Oracle session, never global counts.
+#[test]
+#[ignore = "requires Linux isolated Oracle fixture; server statistics permission is reported explicitly"]
+fn oracle_callable_resource_baseline_and_worker_reaping() {
+    if !cfg!(target_os = "linux") {
+        println!("ORACLE_RESOURCE_EVIDENCE unavailable: Linux /proc required");
+        return;
+    }
+    use std::{collections::BTreeSet, fs, thread};
+    fn children() -> BTreeSet<u32> {
+        let mut children = BTreeSet::new();
+        for task in fs::read_dir("/proc/self/task").unwrap() {
+            let path = task.unwrap().path().join("children");
+            if let Ok(value) = fs::read_to_string(path) {
+                children.extend(
+                    value
+                        .split_whitespace()
+                        .filter_map(|p| p.parse::<u32>().ok()),
+                );
+            }
+        }
+        children
+    }
+    fn rss(pid: u32) -> u64 {
+        fs::read_to_string(format!("/proc/{pid}/status"))
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("VmRSS:"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    fn cursors(session: &mut Session) -> Result<u64> {
+        let query = "SELECT m.value FROM v$mystat m JOIN v$statname n ON n.statistic#=m.statistic# WHERE n.name='opened cursors current'";
+        match session.execute(query, &[], ExecuteOptions::default())? {
+            QueryResult::Rows { page, .. } => {
+                assert!(!page.has_more);
+                assert_eq!(page.rows.len(), 1);
+                match &page.rows[0][0] {
+                    Value::Decimal(v) => Ok(v.parse().unwrap()),
+                    Value::Int64(v) => Ok((*v).try_into().unwrap()),
+                    value => panic!("unexpected statistic type {value:?}"),
+                }
+            }
+            _ => panic!("expected statistic row"),
+        }
+    }
+    fn cycle(session: &mut Session) {
+        let result = session
+            .call(
+                &CallRequest {
+                    name: call_name("OPEN_RETURN"),
+                    has_return: true,
+                    parameters: vec![
+                        call_parameter(1, ParameterMode::Out, 2012, None),
+                        call_parameter(2, ParameterMode::In, 2, Some(Value::Decimal("3".into()))),
+                    ],
+                },
+                ExecuteOptions {
+                    page_rows: 1,
+                    ..ExecuteOptions::default()
+                },
+            )
+            .unwrap();
+        let CallValue::Cursor { result_id, .. } = result.outputs[0].value else {
+            panic!("cursor expected")
+        };
+        assert_eq!(session.fetch_call(result_id, 1).unwrap().rows.len(), 1);
+        // Explicitly close a partially consumed cursor; producer close follows.
+        session.close_call_cursor(result_id).unwrap();
+        session.close_call(result.call_id).unwrap();
+    }
+    let before_children = children();
+    let mut session = connect();
+    let added: Vec<_> = children().difference(&before_children).copied().collect();
+    assert_eq!(added.len(), 1, "run this fixture with --test-threads=1");
+    let pid = added[0];
+    for _ in 0..10 {
+        cycle(&mut session);
+    }
+    let baseline = match cursors(&mut session) {
+        Ok(value) => Some(value),
+        Err(error) if matches!(error.vendor_code, Some(942 | 1031)) => {
+            println!(
+                "ORACLE_RESOURCE_STATS_UNAVAILABLE sql_state={:?} vendor_code={:?}; required session statistic views: V_$MYSTAT and V_$STATNAME",
+                error.sql_state, error.vendor_code
+            );
+            None
+        }
+        Err(error) => panic!("unexpected statistic query failure: {error:?}"),
+    };
+    let rss_before = rss(pid);
+    for _ in 0..100 {
+        cycle(&mut session);
+    }
+    let after = baseline.map(|_| cursors(&mut session).unwrap());
+    let rss_after = rss(pid);
+    if let (Some(before), Some(after)) = (baseline, after) {
+        // Permit bounded driver/server cache effects, but reject one leaked cursor per call.
+        assert!(
+            after <= before + 8,
+            "opened cursors grew: {before} -> {after}"
+        );
+    }
+    drop(session);
+    for _ in 0..50 {
+        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        "worker not reaped"
+    );
+    let evidence = serde_json::json!({
+        "warmup_cycles":10,"measured_cycles":100,"opened_cursors_before":baseline,
+        "opened_cursors_after":after,"cursor_growth_allowance":8,
+        "worker_rss_kib_before":rss_before,"worker_rss_kib_after":rss_after,
+        "rss_policy":"observation only; no deterministic JVM RSS bound claimed",
+        "worker_reaped":true,"server_statistics_measured":baseline.is_some()
+    });
+    println!("ORACLE_RESOURCE_EVIDENCE {evidence}");
+    fs::create_dir_all("target/platform-evidence").unwrap();
+    fs::write(
+        "target/platform-evidence/oracle-resource.json",
+        evidence.to_string(),
+    )
+    .unwrap();
+}

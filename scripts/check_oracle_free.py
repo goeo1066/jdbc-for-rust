@@ -41,6 +41,9 @@ def write_evidence(name, server, image, java, jar):
         "runtime_kind": "product-module-list jlink JRE", "actual_endpoint_suite": "pass",
         "run_id": os.environ.get("GITHUB_RUN_ID"),
     }
+    resource = ROOT / "target/platform-evidence/oracle-resource.json"
+    if resource.exists():
+        data["callable_resource_observation"] = json.loads(resource.read_text())
     output = ROOT / "target/platform-evidence" / f"{name}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(data, indent=2) + "\n")
@@ -76,6 +79,9 @@ column matrix_ts new_value default_ts noprint
 select default_tablespace matrix_ts from dba_users where username='JDBC_MATRIX';
 alter user jdbc_matrix quota 10M on "&default_ts";
 grant create session, create table to jdbc_matrix;
+-- Test-only self-session statistics for cursor lifecycle evidence.
+grant select on sys.v_$mystat to jdbc_matrix;
+grant select on sys.v_$statname to jdbc_matrix;
 create or replace function jdbc_matrix.JDBC_TEST_SLEEP(seconds number) return number authid definer as
 begin
   sys.dbms_session.sleep(least(greatest(seconds, 0), 10));
