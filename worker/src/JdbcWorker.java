@@ -178,6 +178,13 @@ public final class JdbcWorker {
     return switch (op) {
       case "execute" -> execute(body, operation);
       case "worksheet_capabilities" -> worksheetCapabilities();
+      case "transaction_support" -> {
+        noCursor();
+        String support = "unknown";
+        try { support = connection.getMetaData().supportsTransactions() ? "supported" : "unsupported"; }
+        catch (SQLFeatureNotSupportedException ignored) { }
+        yield object("transactions", support);
+      }
       case "apply" -> apply(body, operation);
       case "call" -> call(body, operation);
       case "call_fetch" -> {

@@ -12,6 +12,7 @@ public final class WorksheetDriver implements Driver {
     DatabaseMetaData meta=(DatabaseMetaData)Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{DatabaseMetaData.class},(p,m,a)->switch(m.getName()){
       case "getDatabaseProductName" -> "Fixture";
       case "supportsSavepoints" -> !mode.equals("unsupported");
+      case "supportsTransactions" -> {if(mode.equals("manualsupported"))yield true;if(mode.equals("autosupported"))yield false;throw new SQLFeatureNotSupportedException();}
       default -> throw new SQLFeatureNotSupportedException();
     });
     return (Connection)Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{Connection.class},(p,m,a)->switch(m.getName()){

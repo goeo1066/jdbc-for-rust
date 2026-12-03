@@ -327,3 +327,16 @@ fn callable_producer_survives_sibling_close_and_registration_fallback_never_exec
         s.close_call(call.call_id).unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires built Java fixture JAR"]
+fn generic_driver_bootstrap_probes_without_claiming_vendor_certification() {
+    for (mode, state) in [
+        ("manualsupported", TransactionState::ManualIdle),
+        ("autosupported", TransactionState::AutoCommit),
+    ] {
+        let s = worksheet_fixture(mode, TransactionMode::ManualWhenSupported).unwrap();
+        assert_eq!(s.state().transaction, state);
+        assert_eq!(s.capabilities().transactions, Support::Unknown);
+    }
+}

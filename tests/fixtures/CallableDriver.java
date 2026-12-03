@@ -14,7 +14,7 @@ public final class CallableDriver implements Driver {
     fallback=url.endsWith("fallback");
     DatabaseMetaData meta=(DatabaseMetaData)proxy(DatabaseMetaData.class,(p,m,a)->switch(m.getName()){
       case "getDatabaseProductName" -> "Oracle";
-      case "supportsSavepoints" -> true;
+      case "supportsSavepoints","supportsTransactions" -> true;
       default -> throw new SQLFeatureNotSupportedException();
     });
     return (Connection)proxy(Connection.class,(p,m,a)->switch(m.getName()){

@@ -706,10 +706,28 @@ impl Session {
     ) -> Result<Self> {
         let mut session = Self::connect(runtime, driver, options)?;
         let configured = (|| -> Result<()> {
+            let transaction_support = if mode == TransactionMode::ManualWhenSupported
+                && session.capabilities.transactions == Support::Unknown
+            {
+                let response = session.shared.request(
+                    "transaction_support",
+                    json!({}),
+                    session.shared.timeout,
+                )?;
+                serde_json::from_value(response["transactions"].clone()).map_err(|_| {
+                    session.shared.failure(
+                        ErrorKind::Protocol,
+                        "invalid transaction capability probe",
+                        false,
+                    )
+                })?
+            } else {
+                session.capabilities.transactions
+            };
             let auto = match mode {
                 TransactionMode::AutoCommit => true,
                 TransactionMode::Manual => false,
-                TransactionMode::ManualWhenSupported => match session.capabilities.transactions {
+                TransactionMode::ManualWhenSupported => match transaction_support {
                     Support::Supported => false,
                     Support::Unsupported => true,
                     Support::Unknown => {
