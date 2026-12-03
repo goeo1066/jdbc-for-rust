@@ -271,7 +271,7 @@ Session::close_call(&mut self, CallId) -> Result<()>
 - `TransactionMode`: AutoCommit, Manual, ManualWhenSupported. The last mode probes
   unknown adapters explicitly using JDBC metadata: supported → verified manual,
   unsupported → verified auto, unknown/error → failed bootstrap and reaped child.
-  This probe does not promote the old public vendor-certification capabilities.
+  This probe does not promote the old public adapter capabilities.
 - `WorksheetCapabilities { savepoints, callable_ref_cursors }`: both are Support;
   Default is Unknown. These describe implemented/driver-reported operations,
   not evidence that every version/platform has passed its tests.
