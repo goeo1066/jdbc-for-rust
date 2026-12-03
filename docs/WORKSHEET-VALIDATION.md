@@ -40,8 +40,7 @@ generic supported/unsupported/unknown transaction probing, standard REF registra
 fallback without double execution, producer survival after sibling close, and
 ResultSet.close failure followed by a fresh call. Rust cleanup bookkeeping at
 `aa2287d` clears handles after a dispatched call failure and retains them after a
-local queue rejection. This last Rust-only correction has local fault coverage;
-the above Oracle links precede it and do not claim to test that exact revision.
+local queue rejection. The final candidate evidence below includes this Rust cleanup correction.
 
 Two actual Oracle findings changed the implementation/test fixture:
 
@@ -72,3 +71,21 @@ They provision only the disposable JDBC_MATRIX schema plus the test-only
 Credentials stay private. Both download pinned JDBC bytes through the same bounded,
 SHA-verified Maven mirror path as worker dependencies. No server or Oracle driver
 binary is added to the product repository or release.
+
+## Final corrected candidate
+
+Source `dd05b97870eb958618fb6c6b80f2ccb813e0fd54` passed:
+
+- [Oracle 19c actual TCPS fixture](https://github.com/goeo1066/jdbc-for-rust/actions/runs/47085211905).
+- [Oracle 26ai actual Free fixture](https://github.com/goeo1066/jdbc-for-rust/actions/runs/47085211993).
+- [macOS ARM64 and Windows x64 native runtime](https://github.com/goeo1066/jdbc-for-rust/actions/runs/47085212634).
+- [Native Neo4j scalar compatibility](https://github.com/goeo1066/jdbc-for-rust/actions/runs/47085212323).
+
+A cold metadata lookup can exhaust the callable deadline before execution. That
+known local Timeout has no invented SQLState/vendor code and is tested separately
+from an actual JDBC cancellation. Oracle user cancellation wrapped in ORA-00604 is
+classified as Cancelled only when the exception chain contains vendor 1013 or the
+604 message explicitly contains ORA-01013. The original outer SQLState/vendor code
+is retained. A deterministic wrapped-error fixture and the actual Oracle suites
+cover this correction; generic ORA-00604 remains an SQL error. These passes do not
+expand the native Oracle endpoint/resource-measurement scope described above.
