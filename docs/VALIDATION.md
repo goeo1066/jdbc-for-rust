@@ -293,3 +293,14 @@ certification remain separate. Full details and hashed runtime artifacts are
 linked in [ORACLE-OPERATIONS.md](ORACLE-OPERATIONS.md).
 
 The 3-hour 40-minute PostgreSQL workload completed with 88,936 iterations, 4,446 cancellations and zero unexpected errors. The [endurance report](STABILITY.md) includes resource peaks, server cleanup and the frozen source revision.
+
+
+## 다음 워크시트 런타임 검수
+
+| 목표 | 상태 | 필요한 증거 |
+|---|---|---|
+| JDBC-TX | NOT_RUN | 첫 쓰기 전 모드 확인과 독립 세션의 커밋 전후 가시성 |
+| JDBC-CELL | NOT_RUN | 조건부 갱신 건수, 충돌 뒤 기존 DML 보존, savepoint 복구 |
+| JDBC-REF | NOT_RUN | Oracle 19c·26ai 실서버에서 OUT·함수 반환, 복수 커서의 수명과 호출 횟수 |
+
+각 조합의 앱·런타임·드라이버·DB·OS를 기록한 뒤 기능별로 판정한다. [재현 절차와 합격 기준](WORKSHEET-JDBC-PLAN.ko.md#5-호환성과-인수-시험)
