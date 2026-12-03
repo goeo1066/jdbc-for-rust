@@ -304,3 +304,10 @@ The 3-hour 40-minute PostgreSQL workload completed with 88,936 iterations, 4,446
 | JDBC-REF | NOT_RUN | Oracle 19c·26ai 실서버에서 OUT·함수 반환, 복수 커서의 수명과 호출 횟수 |
 
 각 조합의 앱·런타임·드라이버·DB·OS를 기록한 뒤 기능별로 판정한다. [재현 절차와 합격 기준](WORKSHEET-JDBC-PLAN.ko.md#5-호환성과-인수-시험)
+
+## Worksheet runtime implementation evidence
+
+The earlier worksheet planning-only note is superseded **only for the named
+combinations and gates** in [WORKSHEET-VALIDATION.md](WORKSHEET-VALIDATION.md).
+It records actual PG10/18/19, SQLite, Oracle19c/26ai and native/fault evidence,
+source/checksum boundaries and remaining native Oracle/resource-measurement gaps.

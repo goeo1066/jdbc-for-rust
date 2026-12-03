@@ -130,3 +130,10 @@ passed 7 tests. Every worker used the unchanged reduced jlink module list.
 actual cancel/reuse paths from requested-but-completed 19c sleep and hard
 Timeout/Broken/Unknown outcomes. Oracle capability remains Unknown; these
 observations are not unconditional cancellation guarantees.
+
+## Worksheet extension scope
+
+[Worksheet acceptance](WORKSHEET-VALIDATION.md) records actual conditional Apply
+and Oracle explicit OUT/function-return tests separately from this baseline.
+Implicit results, nested SELECT cursors, overloaded/synonym routine resolution,
+and general vendor call support are not enabled by those results.
