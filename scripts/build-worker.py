@@ -2,16 +2,11 @@
 """Build the Java 17 worker without Maven. Downloads only a checksum-pinned Gson."""
 import argparse
 import hashlib
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import time
-import urllib.error
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = '2.15.0'
@@ -20,33 +15,7 @@ SHA256 = '96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d'
 URL = f'https://repo.maven.apache.org/maven2/com/google/code/gson/gson/{VERSION}/gson-{VERSION}.jar'
 
 
-def download_dependency(url):
-    """Retry only HTTP throttling/server errors; never retry integrity failures."""
-    for attempt in range(5):
-        try:
-            with urllib.request.urlopen(url, timeout=60) as response:
-                return response.read()
-        except urllib.error.HTTPError as error:
-            if error.code != 429 and not 500 <= error.code <= 599:
-                raise
-            if attempt == 4:
-                raise
-            delay = min(2 ** attempt, 30)
-            retry_after = error.headers.get('Retry-After') if error.headers else None
-            if retry_after:
-                try:
-                    delay = float(retry_after)
-                except ValueError:
-                    try:
-                        date = parsedate_to_datetime(retry_after)
-                        if date.tzinfo is None:
-                            date = date.replace(tzinfo=timezone.utc)
-                        delay = (date - datetime.now(timezone.utc)).total_seconds()
-                    except (TypeError, ValueError, OverflowError):
-                        pass
-            # A bounded build must not wait arbitrarily long on an upstream header.
-            time.sleep(max(0, min(delay, 30)))
-    raise AssertionError('unreachable')
+from maven_download import download_dependency
 
 
 def main():
