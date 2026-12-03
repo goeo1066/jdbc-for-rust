@@ -926,7 +926,14 @@ fn oracle_callable_deadline_and_force_close_never_replay() {
     assert_eq!(error.kind, ErrorKind::Timeout);
     assert!(started.elapsed() < Duration::from_secs(6));
     if s.state().connection == ConnectionState::Ready {
-        assert_eq!(error.vendor_code, Some(1013));
+        // Cold Oracle metadata may wrap the cancellation as recursive SQL ORA-00604.
+        // Preserve the actual driver code; the independent deadline establishes Timeout.
+        eprintln!(
+            "callable deadline: kind={:?} SQLState={:?} vendor={:?}",
+            error.kind, error.sql_state, error.vendor_code
+        );
+        assert!(matches!(error.vendor_code, Some(1013 | 604)));
+        assert!(error.sql_state.is_some());
         assert_eq!(rows(&mut s, "SELECT 1 FROM dual").len(), 1);
     } else {
         assert_eq!(s.state().connection, ConnectionState::Broken);
