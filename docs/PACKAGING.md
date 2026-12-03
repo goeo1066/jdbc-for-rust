@@ -111,3 +111,13 @@ signed or claim that manual GUI/clean-machine tests ran.
 
 Versions and tags are prepared on the reviewed release branch; rebuilding a
 previous version's archive without recording the new version is not acceptable.
+
+### macOS shared-install permissions
+
+Only the new bundle staging tree is normalized: directories and runtime/smoke
+executables are0755, ordinary files (including worker JARs and manifest) are0644.
+Internal jlink legal-notice file links are materialized within staging before
+archiving; links outside staging are rejected. Original JDKs, private build files
+and credentials are never chmodded. Native CI checks archived child permissions
+after ZIP extraction as well as file hashes and actual JDBC execution. The caller
+controls permissions of the destination directory itself. Windows ACLs are unchanged.
