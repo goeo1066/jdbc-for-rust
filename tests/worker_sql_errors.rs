@@ -191,3 +191,74 @@ fn explicit_close_reports_rollback_failure_and_still_closes_driver() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "close-attempted");
     std::fs::remove_file(marker).unwrap();
 }
+
+fn worksheet_fixture(mode: &str, transaction: TransactionMode) -> Result<Session> {
+    Session::connect_with_mode(
+        RuntimeConfig {
+            java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+            worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+            ..RuntimeConfig::default()
+        },
+        DriverConfig {
+            jars: vec![env::var("JDBC_TEST_FIXTURE_JAR").unwrap().into()],
+            class_name: "WorksheetDriver".into(),
+        },
+        ConnectOptions {
+            url: format!("jdbc:worksheet:{mode}"),
+            properties: BTreeMap::new(),
+            connect_timeout: Duration::from_secs(5),
+        },
+        transaction,
+    )
+}
+#[test]
+#[ignore = "requires built Java fixture JAR"]
+fn worksheet_unknown_counts_and_failed_recovery_are_never_success() {
+    for (mode, count) in [("unknown", None), ("many", Some(2))] {
+        let mut s = worksheet_fixture(mode, TransactionMode::Manual).unwrap();
+        let result = s
+            .apply_updates(
+                &[TypedUpdate {
+                    sql: "UPDATE t SET v=1 WHERE id=1".into(),
+                    parameters: vec![],
+                }],
+                ExecuteOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            ApplyOutcome::Conflict {
+                index: 0,
+                affected: count
+            }
+        );
+        assert_eq!(s.state().transaction, TransactionState::ManualIdle);
+    }
+    let mut s = worksheet_fixture("rollbackfail", TransactionMode::Manual).unwrap();
+    let error = s
+        .apply_updates(
+            &[TypedUpdate {
+                sql: "UPDATE t SET v=1 WHERE id=1".into(),
+                parameters: vec![],
+            }],
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(s.state().transaction, TransactionState::Unknown);
+    assert!(!error.outcome_known);
+    assert_eq!(error.vendor_code, Some(31));
+    let mut s = worksheet_fixture("releasefail", TransactionMode::Manual).unwrap();
+    assert!(
+        s.apply_updates(
+            &[TypedUpdate {
+                sql: "UPDATE t SET v=1 WHERE id=1".into(),
+                parameters: vec![]
+            }],
+            ExecuteOptions::default()
+        )
+        .is_err()
+    );
+    assert_eq!(s.state().transaction, TransactionState::ManualIdle);
+    assert!(worksheet_fixture("ignoremode", TransactionMode::Manual).is_err());
+    assert!(worksheet_fixture("unknown", TransactionMode::ManualWhenSupported).is_err());
+}

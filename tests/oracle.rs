@@ -788,3 +788,115 @@ fn oracle_explicit_out_function_multiple_cursor_lifetimes_and_no_replay() {
     session.rollback().unwrap();
     session.close(ClosePolicy::RollbackPending).unwrap();
 }
+
+#[test]
+#[ignore = "requires isolated Oracle fixture"]
+fn oracle_atomic_apply_preserves_prior_dml_and_exact_original_predicates() {
+    let table = format!(
+        "JDBC_A_{:x}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut writer = connect();
+    let mut observer = connect();
+    update(
+        &mut writer,
+        &format!(
+            "CREATE TABLE {table}(a NUMBER,b NUMBER,v NUMBER,w VARCHAR2(100),PRIMARY KEY(a,b),CHECK(v>=0))"
+        ),
+    );
+    update(
+        &mut writer,
+        &format!("INSERT INTO {table} VALUES(1,2,10,NULL)"),
+    );
+    writer.set_auto_commit(false).unwrap();
+    update(
+        &mut writer,
+        &format!("INSERT INTO {table} VALUES(9,9,99,'prior')"),
+    );
+    let item = |old: &str, new: &str| TypedUpdate {
+        sql: format!("UPDATE {table} SET v=? WHERE a=? AND b=? AND v=? AND w IS NULL"),
+        parameters: vec![
+            Parameter {
+                index: 1,
+                value: Value::Decimal(new.into()),
+                sql_type: 2,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 2,
+                value: Value::Int32(1),
+                sql_type: 4,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 3,
+                value: Value::Int32(2),
+                sql_type: 4,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 4,
+                value: Value::Decimal(old.into()),
+                sql_type: 2,
+                scale_or_length: 0,
+                type_name: None,
+            },
+        ],
+    };
+    assert_eq!(
+        writer.worksheet_capabilities().unwrap().savepoints,
+        Support::Supported
+    );
+    assert_eq!(
+        writer
+            .apply_updates(
+                &[item("10", "11"), item("10", "12")],
+                ExecuteOptions::default()
+            )
+            .unwrap(),
+        ApplyOutcome::Conflict {
+            index: 1,
+            affected: Some(0)
+        }
+    );
+    let error = writer
+        .apply_updates(
+            &[item("10", "11"), item("11", "-1")],
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert!(error.vendor_code.is_some());
+    assert_eq!(writer.state().transaction, TransactionState::ManualActive);
+    assert_eq!(
+        rows(&mut writer, &format!("SELECT v FROM {table} WHERE a=1"))[0][0],
+        Value::Decimal("10".into())
+    );
+    assert_eq!(
+        rows(&mut writer, &format!("SELECT v FROM {table} WHERE a=9")).len(),
+        1
+    );
+    assert!(rows(&mut observer, &format!("SELECT v FROM {table} WHERE a=9")).is_empty());
+    assert_eq!(
+        writer
+            .apply_updates(&[item("10", "9007199254740993")], ExecuteOptions::default())
+            .unwrap(),
+        ApplyOutcome::Applied { rows: 1 }
+    );
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT v FROM {table} WHERE a=1"))[0][0],
+        Value::Decimal("10".into())
+    );
+    writer.commit().unwrap();
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT v FROM {table} WHERE a=1"))[0][0],
+        Value::Decimal("9007199254740993".into())
+    );
+    writer.close(ClosePolicy::RollbackPending).unwrap();
+    update(&mut observer, &format!("DROP TABLE {table}"));
+}

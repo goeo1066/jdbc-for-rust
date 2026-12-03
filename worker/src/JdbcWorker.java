@@ -470,7 +470,7 @@ public final class JdbcWorker {
     ScheduledFuture<?> timer = deadline(operation, number(body,"query_timeout_ms",0,Integer.MAX_VALUE));
     try {
       verifyRoutine(names, operation);
-      if (operation.cancelled) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "call interrupted before execution");
+      if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "call interrupted before execution");
       String sql = "{" + (hasReturn ? "? = " : "") + "call " + String.join(".",quoted) + "(" + String.join(",", Collections.nCopies(parameters.size()-(hasReturn?1:0),"?")) + ")}";
       boolean fallback = false;
       // Retry only the OUT registration preparation, never execute or retrieval.
@@ -493,7 +493,7 @@ public final class JdbcWorker {
       }
       callable.setFetchSize(integer(body,"fetch_size",1,10000));
       callable.setQueryTimeout(0);
-      if (operation.cancelled) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "call interrupted before execution");
+      if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "call interrupted before execution");
       if (!connection.getAutoCommit()) { tx="unknown"; operation.implicitCommitPossible=true; }
       if (callable.execute() || updateCount(callable)!=-1)
         throw new Problem("multiple_results_unsupported", "implicit call results are outside the explicit OUT contract; side effects may have occurred", false);
@@ -558,12 +558,13 @@ public final class JdbcWorker {
     Savepoint savepoint = connection.setSavepoint();
     ScheduledFuture<?> timer = deadline(operation, number(body, "query_timeout_ms", 0, Integer.MAX_VALUE));
     boolean rolledBack = false;
+    boolean rollbackAttempted = false;
     try {
       for (int i = 0; i < updates.size(); i++) {
         JsonObject update = updates.get(i).getAsJsonObject();
         try (PreparedStatement statement = connection.prepareStatement(string(update, "sql"))) {
           operation.statement = statement;
-          if (operation.cancelled) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
+          if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
           for (JsonElement parameter : update.getAsJsonArray("parameters")) bind(statement, parameter.getAsJsonObject());
           tx = "manual_active";
           if (statement.execute()) throw new Problem("unsupported", "Apply returned a result set");
@@ -571,6 +572,7 @@ public final class JdbcWorker {
           if (statement.getMoreResults() || updateCount(statement) != -1)
             throw new Problem("multiple_results_unsupported", "Apply returned additional results", false);
           if (count != 1) {
+            rollbackAttempted = true;
             connection.rollback(savepoint);
             rolledBack = true;
             tx = previous;
@@ -579,12 +581,13 @@ public final class JdbcWorker {
           }
         } finally { operation.statement = null; }
       }
-      if (operation.cancelled) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
+      if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
       connection.releaseSavepoint(savepoint);
       return object("kind", "applied", "rows", updates.size());
     } catch (Exception error) {
       try {
-        if (!rolledBack) connection.rollback(savepoint);
+        if (rollbackAttempted && !rolledBack) throw new SQLException("savepoint rollback failed");
+        if (!rollbackAttempted) connection.rollback(savepoint);
         if (connection.getAutoCommit()) throw new SQLException("manual transaction mode lost");
         tx = previous;
         operation.recovered = true;
