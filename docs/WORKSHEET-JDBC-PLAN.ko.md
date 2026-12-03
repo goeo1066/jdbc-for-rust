@@ -112,3 +112,16 @@ JDBC-REF의 첫 범위에는 **명시적으로 선언한 OUT 커서 여러 개**
 현재 API에는 savepoint/call/bootstrap 요청 모드가 없으므로 이 문서가 구현됐다고 표시하지 않는다. ManualFailed sticky와 batch rollback-to의 충돌은 제한된 새 내부 복구 계약 없이는 해소되지 않는다. 현재 단일 cursor와 producer 소유권은 복수 OUT 수명을 지원하지 않는다. 현재 Column metadata만으로 임의 SELECT 편집을 허용하면 식별 오류가 생긴다. 이 네 항목은 구현 전 설계 gate다.
 
 검수는 1단계 ID → 본 설계 → 공식 근거 → 실제 변경 → 위 gate 증거 순으로 한다. 의도/계약이 모순되면 1–3단계를 고치고, 적절한 계약을 구현하지 못했으면 개발 결함으로 고친다. 미확인 항목을 기존 호환성 PASS로 덮지 않는다. UI/라이브러리 변경은 메인 에이전트가 API·출시 범위·증거를 조율한 뒤 진행한다.
+
+
+## 구현 검수 진행 기록 — 워크시트 런타임
+
+이 기록은 앞의 구현 전 계획을 삭제하지 않고 실제 진행 상태를 구분한다. `connect_with_mode`에 AutoCommit/Manual/ManualWhenSupported를 추가했고, 마지막 모드는 driver의 transactions가 Supported이면 manual, Unsupported이면 확인된 auto를 선택한다. Unknown과 설정 불일치는 세션을 회수하고 실패한다. 기존 connect 기본은 유지한다.
+
+`apply_updates(&[TypedUpdate], ExecuteOptions)`는 내부 savepoint를 사용하는 순차 UPDATE다. `ApplyOutcome::Conflict { index, affected }`는 rollback-to 성공 후에만 반환하며 index는 0부터 시작한다. count 불명도 충돌이며 SQL 오류의 SQLState/vendor code는 보존한다. 이전 사용자 DML을 보존한 PostgreSQL18.7 및 SQLite 실제 시험이 통과했다. rollback 실패의 Unknown과 release 오류는 Java fault fixture로 별도 확인했다. savepoint를 외부 토큰 API로 노출하지 않고 Apply 내부로 제한한다.
+
+Oracle call API는 `call`, `fetch_call`, `close_call_cursor`, `close_call`이다. OUT의 index와 Scalar/NullCursor/Cursor를 구별하고, 초기 응답에는 metadata만 전달한다. cursor를 다 읽어도 call의 명시 close가 필요하다. ALL_PROCEDURES의 제한된 탐색에서 직접 보이는 routine 하나만 허용하며, overloaded routine은 타입으로 해결할 수 있어 보여도 현재는 실행 전에 거부한다. synonym은 지원하지 않는다. quoted identifier의 실제 case는 소비자가 전달하며 worker가 각 구성요소를 다시 안전하게 quote한다.
+
+scalar OUT은 NUMERIC/DECIMAL/BIGINT/INTEGER/SMALLINT/TINYINT/BOOLEAN/BIT/CHAR/VARCHAR/NCHAR/NVARCHAR/BINARY/VARBINARY로 한정한다. 다른 OUT 타입과 REF IN/INOUT은 실행 전에 거부한다. 표준 REF 등록이 SQLFeatureNotSupportedException으로 실패할 때만 -10 등록으로 statement를 재생성하며, execute 이후 재시도하지 않는다. 두 cursor의 sibling close·producer 생존·fallback 실행 횟수 1회는 test-only Java driver로 확인했다. 이것은 실제 Oracle 호환성 PASS를 대신하지 않는다.
+
+실제 Oracle fixture의 `tests/fixtures/oracle_calls.sql`은 test schema에만 JDBC_TEST_CALLS package를 설치한다. 두 기존 fixture 스크립트가 이를 설치하고 함수 return·복수 OUT·NULL/빈 결과·100회 종료·정확 scalar·오버로드 거부·manual Unknown·기한/강제종료·Apply 관찰 시험을 실행한다. Oracle19c/26ai 실제 결과와 native 두 OS 결과는 각각 완료 후 기록한다.

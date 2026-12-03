@@ -740,7 +740,7 @@ fn oracle_explicit_out_function_multiple_cursor_lifetimes_and_no_replay() {
         .unwrap_err();
     assert_eq!(ambiguous.kind, ErrorKind::Unsupported);
     assert_eq!(call_count(&mut session), Value::Decimal("1".into()));
-    for _ in 0..20 {
+    for _ in 0..100 {
         let result = session
             .call(
                 &CallRequest {
@@ -771,7 +771,7 @@ fn oracle_explicit_out_function_multiple_cursor_lifetimes_and_no_replay() {
         assert_eq!(count, 3);
         session.close_call(result.call_id).unwrap();
     }
-    assert_eq!(call_count(&mut session), Value::Decimal("21".into()));
+    assert_eq!(call_count(&mut session), Value::Decimal("101".into()));
     session.set_auto_commit(false).unwrap();
     let result = session
         .call(
@@ -899,4 +899,57 @@ fn oracle_atomic_apply_preserves_prior_dml_and_exact_original_predicates() {
     );
     writer.close(ClosePolicy::RollbackPending).unwrap();
     update(&mut observer, &format!("DROP TABLE {table}"));
+}
+
+#[test]
+#[ignore = "requires isolated Oracle fixture"]
+fn oracle_callable_deadline_and_force_close_never_replay() {
+    let request = CallRequest {
+        name: vec!["JDBC_TEST_SLEEP".into()],
+        has_return: true,
+        parameters: vec![
+            call_parameter(1, ParameterMode::Out, 2, None),
+            call_parameter(2, ParameterMode::In, 2, Some(Value::Decimal("10".into()))),
+        ],
+    };
+    let mut s = connect();
+    let started = std::time::Instant::now();
+    let error = s
+        .call(
+            &request,
+            ExecuteOptions {
+                query_timeout: Duration::from_millis(50),
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(started.elapsed() < Duration::from_secs(6));
+    if s.state().connection == ConnectionState::Ready {
+        assert_eq!(error.vendor_code, Some(1013));
+        assert_eq!(rows(&mut s, "SELECT 1 FROM dual").len(), 1);
+    } else {
+        assert_eq!(s.state().connection, ConnectionState::Broken);
+        assert_eq!(s.state().transaction, TransactionState::Unknown);
+        assert!(!error.outcome_known);
+    }
+    let mut s = connect();
+    s.set_auto_commit(false).unwrap();
+    let cancel = s.cancellation_handle();
+    let controller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = cancel.cancel();
+        std::thread::sleep(Duration::from_millis(300));
+        cancel.force_close().unwrap();
+    });
+    let error = s.call(&request, ExecuteOptions::default()).unwrap_err();
+    controller.join().unwrap();
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Cancelled | ErrorKind::WorkerExited | ErrorKind::Closed
+    ));
+    assert_eq!(s.state().connection, ConnectionState::Broken);
+    assert_eq!(s.state().transaction, TransactionState::Unknown);
+    let mut fresh = connect();
+    assert_eq!(rows(&mut fresh, "SELECT 1 FROM dual").len(), 1);
 }

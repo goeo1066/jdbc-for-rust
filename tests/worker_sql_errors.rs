@@ -262,3 +262,68 @@ fn worksheet_unknown_counts_and_failed_recovery_are_never_success() {
     assert!(worksheet_fixture("ignoremode", TransactionMode::Manual).is_err());
     assert!(worksheet_fixture("unknown", TransactionMode::ManualWhenSupported).is_err());
 }
+
+#[test]
+#[ignore = "requires built Java fixture JAR"]
+fn callable_producer_survives_sibling_close_and_registration_fallback_never_executes_twice() {
+    for suffix in ["standard", "fallback"] {
+        let mut s = Session::connect(
+            RuntimeConfig {
+                java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+                worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+                ..RuntimeConfig::default()
+            },
+            DriverConfig {
+                jars: vec![env::var("JDBC_TEST_FIXTURE_JAR").unwrap().into()],
+                class_name: "CallableDriver".into(),
+            },
+            ConnectOptions {
+                url: format!("jdbc:oracle:thin:@//localhost:1521/{suffix}"),
+                properties: BTreeMap::new(),
+                connect_timeout: Duration::from_secs(5),
+            },
+        )
+        .unwrap();
+        let request = CallRequest {
+            name: vec!["FIXTURE".into(), "READ_ROWS".into()],
+            has_return: false,
+            parameters: (1..=3)
+                .map(|index| CallParameter {
+                    index,
+                    direction: ParameterMode::Out,
+                    value: None,
+                    sql_type: if index == 3 { 2 } else { 2012 },
+                    scale_or_length: 0,
+                    type_name: None,
+                })
+                .collect(),
+        };
+        let call = s
+            .call(
+                &request,
+                ExecuteOptions {
+                    page_rows: 1,
+                    ..ExecuteOptions::default()
+                },
+            )
+            .unwrap();
+        let CallValue::Cursor { result_id: a, .. } = call.outputs[0].value else {
+            panic!("cursor")
+        };
+        let CallValue::Cursor { result_id: b, .. } = call.outputs[1].value else {
+            panic!("cursor")
+        };
+        assert!(matches!(&call.outputs[2].value,CallValue::Scalar(Value::Decimal(v))if v=="1"));
+        assert!(s.fetch_call(a, 1).unwrap().has_more);
+        s.close_call_cursor(a).unwrap();
+        for n in 1..=3 {
+            let page = s.fetch_call(b, 1).unwrap();
+            assert_eq!(page.rows[0][0], Value::Int32(n));
+            assert_eq!(page.has_more, n < 3);
+        }
+        s.close_call(call.call_id).unwrap();
+        let call = s.call(&request, ExecuteOptions::default()).unwrap();
+        assert!(matches!(&call.outputs[2].value,CallValue::Scalar(Value::Decimal(v))if v=="2"));
+        s.close_call(call.call_id).unwrap();
+    }
+}

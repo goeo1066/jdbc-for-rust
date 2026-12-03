@@ -705,33 +705,41 @@ impl Session {
         mode: TransactionMode,
     ) -> Result<Self> {
         let mut session = Self::connect(runtime, driver, options)?;
-        let auto = match mode {
-            TransactionMode::AutoCommit => true,
-            TransactionMode::Manual => false,
-            TransactionMode::ManualWhenSupported => match session.capabilities.transactions {
-                Support::Supported => false,
-                Support::Unsupported => true,
-                Support::Unknown => {
-                    return Err(session.shared.failure(
-                        ErrorKind::Unsupported,
-                        "transaction support is unknown; requested mode cannot be verified",
-                        true,
-                    ));
-                }
-            },
-        };
-        session.set_auto_commit(auto)?;
-        let expected = if auto {
-            TransactionState::AutoCommit
-        } else {
-            TransactionState::ManualIdle
-        };
-        if session.state().transaction != expected {
-            return Err(session.shared.failure(
-                ErrorKind::UnknownOutcome,
-                "initial transaction mode could not be verified",
-                false,
-            ));
+        let configured = (|| -> Result<()> {
+            let auto = match mode {
+                TransactionMode::AutoCommit => true,
+                TransactionMode::Manual => false,
+                TransactionMode::ManualWhenSupported => match session.capabilities.transactions {
+                    Support::Supported => false,
+                    Support::Unsupported => true,
+                    Support::Unknown => {
+                        return Err(session.shared.failure(
+                            ErrorKind::Unsupported,
+                            "transaction support is unknown; requested mode cannot be verified",
+                            true,
+                        ));
+                    }
+                },
+            };
+            session.set_auto_commit(auto)?;
+            let expected = if auto {
+                TransactionState::AutoCommit
+            } else {
+                TransactionState::ManualIdle
+            };
+            if session.state().transaction != expected {
+                return Err(session.shared.failure(
+                    ErrorKind::UnknownOutcome,
+                    "initial transaction mode could not be verified",
+                    false,
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(mut error) = configured {
+            let _ = session.shared.force_close();
+            error.session_state = session.state();
+            return Err(error);
         }
         Ok(session)
     }
