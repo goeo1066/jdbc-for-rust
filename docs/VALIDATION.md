@@ -291,3 +291,5 @@ No automatic retry was added. Native failure fixtures cover deadline races and
 reaping; Oracle native macOS/Windows endpoint,26ai TCPS and broad LOB/type
 certification remain separate. Full details and hashed runtime artifacts are
 linked in [ORACLE-OPERATIONS.md](ORACLE-OPERATIONS.md).
+
+The 3-hour 40-minute PostgreSQL workload completed with 88,936 iterations, 4,446 cancellations and zero unexpected errors. The [endurance report](STABILITY.md) includes resource peaks, server cleanup and the frozen source revision.
