@@ -909,7 +909,7 @@ impl Session {
             body,
             query_request_budget(self.dialect, self.shared.timeout, options.query_timeout),
         )?;
-        let decoded = (|| -> Result<CallResult> {
+        let mut decoded = (|| -> Result<CallResult> {
             let protocol = || {
                 self.shared
                     .failure(ErrorKind::Protocol, "invalid call response", false)
@@ -1002,10 +1002,28 @@ impl Session {
             self.call_results = results;
             Ok(CallResult { call_id, outputs })
         })();
-        if decoded.is_err() {
+        if let Err(error) = &mut decoded {
             let _ = self.shared.force_close();
+            error.session_state = self.state();
         }
         decoded
+    }
+    fn call_request(&mut self, op: &str, body: Json, timeout: Duration) -> Result<Json> {
+        let response = self.shared.request(op, body, timeout);
+        if let Err(error) = &response {
+            // A dispatched call failure closes the whole producer in the worker.
+            // A local queue rejection did not dispatch and must retain its handles.
+            if (error.operation_id.is_some() && error.kind != ErrorKind::Busy)
+                || matches!(
+                    self.state().connection,
+                    ConnectionState::Broken | ConnectionState::Closed
+                )
+            {
+                self.active_call = None;
+                self.call_results.clear();
+            }
+        }
+        response
     }
     pub fn fetch_call(&mut self, result: ResultId, page_rows: u32) -> Result<Page> {
         let mut active = self
@@ -1027,20 +1045,13 @@ impl Session {
                 true,
             ));
         }
-        let response = self.shared.request(
+        let response = self.call_request(
             "call_fetch",
             json!({"result_id":result.token.to_string(),"page_rows":page_rows}),
             query_request_budget(self.dialect, self.shared.timeout, active.query_timeout),
         );
-        let response = match response {
-            Ok(v) => v,
-            Err(e) => {
-                self.active_call = None;
-                self.call_results.clear();
-                return Err(e);
-            }
-        };
-        let decoded = (|| -> Result<Page> {
+        let response = response?;
+        let mut decoded = (|| -> Result<Page> {
             let page: Page = serde_json::from_value(response).map_err(|_| {
                 self.shared
                     .failure(ErrorKind::Protocol, "invalid call page", false)
@@ -1054,10 +1065,11 @@ impl Session {
             }
             Ok(page)
         })();
-        if decoded.is_err() {
+        if let Err(error) = &mut decoded {
             let _ = self.shared.force_close();
             self.active_call = None;
             self.call_results.clear();
+            error.session_state = self.state();
         }
         decoded
     }
@@ -1073,7 +1085,7 @@ impl Session {
                 true,
             ));
         }
-        self.shared.request(
+        self.call_request(
             "call_cursor_close",
             json!({"result_id":result.token.to_string()}),
             self.shared.timeout,
@@ -1089,7 +1101,7 @@ impl Session {
                 true,
             ));
         }
-        self.shared.request(
+        self.call_request(
             "call_close",
             json!({"call_id":call.token.to_string()}),
             self.shared.timeout,

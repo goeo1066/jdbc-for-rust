@@ -266,7 +266,7 @@ fn worksheet_unknown_counts_and_failed_recovery_are_never_success() {
 #[test]
 #[ignore = "requires built Java fixture JAR"]
 fn callable_producer_survives_sibling_close_and_registration_fallback_never_executes_twice() {
-    for suffix in ["standard", "fallback"] {
+    for suffix in ["standard", "fallback", "closefail"] {
         let mut s = Session::connect(
             RuntimeConfig {
                 java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
@@ -315,6 +315,13 @@ fn callable_producer_survives_sibling_close_and_registration_fallback_never_exec
         };
         assert!(matches!(&call.outputs[2].value,CallValue::Scalar(Value::Decimal(v))if v=="1"));
         assert!(s.fetch_call(a, 1).unwrap().has_more);
+        if suffix == "closefail" {
+            let error = s.close_call_cursor(a).unwrap_err();
+            assert_eq!(error.vendor_code, Some(80));
+            let next = s.call(&request, ExecuteOptions::default()).unwrap();
+            s.close_call(next.call_id).unwrap();
+            continue;
+        }
         s.close_call_cursor(a).unwrap();
         for n in 1..=3 {
             let page = s.fetch_call(b, 1).unwrap();

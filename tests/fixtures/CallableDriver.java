@@ -9,9 +9,11 @@ public final class CallableDriver implements Driver {
   int calls;
   boolean auto=true;
   boolean fallback;
+  boolean failCursorClose;
   Object proxy(Class<?> type,InvocationHandler handler){return Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{type},handler);}
   public Connection connect(String url,Properties props){
     fallback=url.endsWith("fallback");
+    failCursorClose=url.endsWith("closefail");
     DatabaseMetaData meta=(DatabaseMetaData)proxy(DatabaseMetaData.class,(p,m,a)->switch(m.getName()){
       case "getDatabaseProductName" -> "Oracle";
       case "supportsSavepoints","supportsTransactions" -> true;
@@ -71,7 +73,7 @@ public final class CallableDriver implements Driver {
         case "getObject" -> data[pos[0]][0];
         case "getMetaData" -> md;
         case "wasNull" -> false;
-        case "close" -> {closed[0]=true;yield null;}
+        case "close" -> {closed[0]=true;if(calls>0 && failCursorClose){failCursorClose=false;throw new SQLException("cursor close failed","HY000",80);}yield null;}
         default -> throw new SQLFeatureNotSupportedException();
       };
     });
