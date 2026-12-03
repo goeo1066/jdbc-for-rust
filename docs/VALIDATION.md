@@ -16,8 +16,9 @@ historical bring-up runs. Credentials and private connection data are excluded.
   macOS patch versions at0bf1846, not a claim that each patch was run on Windows.
 - [Cassandra46936208418](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46936208418)
   is Linux scalar CQL evidence at84c946f1; native Cassandra/TLS remain unverified.
-- Oracle's last integrated DML/DDL evidence isecb20fd. The expanded Oracle owner's
-  final report will update those rows; newer Oracle conclusions are not inferred.
+- Oracle19c TCPS and26ai TCP reduced-runtime endpoint suites passed at8723100;
+  [operational evidence](ORACLE-OPERATIONS.md) distinguishes cooperative cancel,
+  hard deadline/unknown outcome, and unverified native Oracle platforms.
 - Windows full Unicode runtime installation is explicitly unsupported in this
   alpha; ASCII/space installation and Unicode DB/driver paths pass separately.
   Multi-hour soak, clean-desktop installation, signing and UI acceptance remain
@@ -130,7 +131,7 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R22 secrets | stdin-only, stripped env, redacted Debug/errors | Canary auth test pass; full OS argv/log audit pending root review |
 | R23 packaging/license | Gson/JRE notices, immutable inventory, archive tests | PASS both native package gates; unsigned artifacts, clean-host pending |
 | R24 Gitflow/public | Public repository, main/develop and codex/feature branches | Implemented; root owns release branch/tag approval |
-| R25 Oracle | Oracle dialect + common bridge | Oracle19c/26ai DML+DDL/state suites passed at ecb20fd; exact runs below |
+| R25 Oracle | Oracle dialect + common bridge | Oracle19c/26ai reduced-runtime DML/DDL and bounded-operation suites passed at8723100; exact runs below |
 | R26 research preservation | V08/V09 | Original source unchanged, independent copied crate |
 | R27 option bounds | overflow/count/size/depth tests | Dual-native baseline pass |
 | R28 close policy | reject pending or rollback | Dual-native baseline pass |
@@ -138,12 +139,12 @@ matching localhost SAN. This is TLS negotiation evidence, not SQL-server evidenc
 | R30 single SQL | dialect parser + JDBC token adaptation | Tested dialect examples pass; vendor syntax gaps explicit |
 | R31 adapter separation | URL dialect + additive helper | Implemented/local tests |
 | R32 SQLite |4real tests on each target,46935225583 | PASS macOS/Windows file/typed value/tx/cancel/deadline/cleanup cases |
-| R33 Oracle versions | compatibility matrix | Original named Oracle endpoint suites passed; additional types/features remain unverified |
+| R33 Oracle versions | compatibility matrix | Named reduced-runtime Oracle endpoints passed at8723100; broad LOB/types, native Oracle platforms and26ai TCPS remain unverified |
 | R34 PG10..latest | final0bf1846 matrix, POSTGRES-VERSIONS | All ten named macOS patch versions pass with42.7.15; other OS/patches separate |
 | R35 NoSQL/Graph JDBC | Neo4j scalar SQL + isolated Cassandra scalar CQL | Neo4j dual-native pass; Cassandra named Linux subset; others experimental |
 | R36 Neo4j evidence | Native46935225561 at3d1392a | Both targets scalar suite PASS; TLS/cancel/deadline remain pending |
 | R37 native Cypher | Guard unchanged | Deferred separate grammar/API approval; no unsafe SQL bypass |
-| R38 Oracle endpoints | V13 + opt-in test | Original and DDL/state suites passed on19c/26ai at ecb20fd |
+| R38 Oracle endpoints | V13 + opt-in test | Reduced-runtime19c/26ai suites passed at8723100;19c TCPS trust/DN/hostname negatives included |
 | R39 document scalars | V14/V15 | Explicit text representation with original metadata; no numeric JSON reparsing |
 
 ## Review findings and fixes
@@ -269,3 +270,24 @@ Native runtime follow-up at3d1392a passed both macOSARM64 and Windowsx64:
 Windows requires an ASCII runtime installation path; its Unicode runtime probe
 is recorded as unsupported observed failure. Unicode DB/JAR paths and ASCII
 runtime with spaces passed. See [platform details](PLATFORM-VALIDATION.md).
+## Final Oracle operational validation (8723100)
+
+The phase1 operational goals and phase2 timeout/state contract were compared
+against phase3 Oracle caveats and the actual reduced-JRE endpoint suites:
+[19c TCPS run46949963733](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949963733)
+passed 8 PKCS12 tests plus1 PEM test;
+[26ai TCP run46949964034](https://github.com/goeo1066/jdbc-for-rust/actions/runs/46949964034)
+passed 7 tests. Frozen source8723100cd539c7a9436965e22eca53ec4a91cf4d,
+ojdbc17 23.26.4.0.0, Temurin17, Linux x86_64; unchanged product jlink modules.
+This supersedes earlier pending Oracle operational/reduced-JRE statements only.
+
+Unicode VARCHAR2, RAW/small BLOB bind, actual fetch_next and row/cell caps,
+error/reuse, CPU cancellation, cooperative-or-forced query deadline,
+forced-close uncertainty, independent transaction visibility, DDL boundaries,
+and19c trust/DN/hostname negatives passed. The observer proves absence of a
+committed write, not confirmed rollback after a forced close. 19c sleep can
+complete despite a cooperative cancel request; capabilities remain Unknown.
+No automatic retry was added. Native failure fixtures cover deadline races and
+reaping; Oracle native macOS/Windows endpoint,26ai TCPS and broad LOB/type
+certification remain separate. Full details and hashed runtime artifacts are
+linked in [ORACLE-OPERATIONS.md](ORACLE-OPERATIONS.md).

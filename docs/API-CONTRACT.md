@@ -233,3 +233,22 @@ impl Session { pub fn dialect(&self) -> SqlDialect; }
 ## 11. 단계5 보완 (public signature 불변)
 
 Capabilities는adapter+driver의조건부기능이며version/OS실증행렬이나connectionhealth가아니다. PostgreSQL streaming은명시manual모드에서만Supported이며AutoCommit및unknownadapter에서는Unknown이다. ManualFailed는명시rollback전execute/metadata/commit/autocommittoggle로복구되지않는다. metadata의query_timeout은요청전체forcedsupervisor기한이며만료시Broken/Unknown/outcome_known=false이다. Oracle AST의DML과DDL/불확실효과를내부적으로구별한다. 후자는manual에서시도시점부터Unknown이고명시commit/rollback후에만정리한다. 성공rollback이이미발생한OracleDDLcommit을되돌렸다는주장이아니다. privateconnect응답streaming_eligible 및execute요청implicit_commit_possible는선택필드(defaultfalse)이며protocolversion/publicRuststruct는변경하지않는다.
+
+### Oracle deadline and failed-connect outcome refinement
+
+The public structs/signatures remain unchanged. For Oracle execute/fetch only,
+nonzero ExecuteOptions.query_timeout bounds the supervisor request to
+min(RuntimeConfig.request_timeout, query_timeout +2seconds cancellation grace),
+with saturating addition. Zero preserves the runtime request limit; omitted
+options retain their existing30second query default. Other dialects and initial
+metadata deadlines retain their prior semantics. Expiry kills/reaps the worker
+and returns Timeout with Broken/Unknown and outcome_known=false. A late response
+cannot revive a broken session, and no operation is automatically retried.
+
+CancelHandle.cancel still reports an attempted cooperative request, not confirmed
+termination. force_close remains explicit. Oracle1013 preserves SQLState/vendor
+fields; recorded user intent classifies Cancelled and recorded timer intent
+classifies Timeout. A provider can ignore cancellation, so capabilities are not
+strengthened from a single endpoint. If connect fails (including malformed
+capabilities), no Session escapes; the returned error reflects supervisor teardown
+while retaining any original driver SQLState/vendor code.
