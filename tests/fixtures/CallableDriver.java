@@ -10,10 +10,12 @@ public final class CallableDriver implements Driver {
   boolean auto=true;
   boolean fallback;
   boolean failCursorClose;
+  boolean wrappedCancel;
   Object proxy(Class<?> type,InvocationHandler handler){return Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{type},handler);}
   public Connection connect(String url,Properties props){
     fallback=url.endsWith("fallback");
     failCursorClose=url.endsWith("closefail");
+    wrappedCancel=url.endsWith("cancelwrapped");
     DatabaseMetaData meta=(DatabaseMetaData)proxy(DatabaseMetaData.class,(p,m,a)->switch(m.getName()){
       case "getDatabaseProductName" -> "Oracle";
       case "supportsSavepoints","supportsTransactions" -> true;
@@ -38,13 +40,15 @@ public final class CallableDriver implements Driver {
   }
   CallableStatement callable(){
     boolean[] closed={false};
+    java.util.concurrent.atomic.AtomicBoolean cancelled=new java.util.concurrent.atomic.AtomicBoolean();
     return (CallableStatement)proxy(CallableStatement.class,(p,m,a)->switch(m.getName()){
       case "registerOutParameter" -> {
         if(fallback && (Integer)a[1]==Types.REF_CURSOR)throw new SQLFeatureNotSupportedException("standard cursor registration unavailable","0A000",77);
         yield null;
       }
-      case "setFetchSize","setQueryTimeout","cancel","setObject" -> null;
-      case "execute" -> {calls++;yield false;}
+      case "setFetchSize","setQueryTimeout","setObject" -> null;
+      case "cancel" -> {cancelled.set(true);yield null;}
+      case "execute" -> {calls++;if(wrappedCancel){for(int i=0;i<400&&!cancelled.get();i++)Thread.sleep(5);throw new SQLException("ORA-00604: recursive SQL error\nORA-01013: user requested cancel","60000",604);}yield false;}
       case "getLargeUpdateCount" -> -1L;
       case "getObject" -> (Integer)a[0]==3?new BigDecimal(calls):rows(new Object[][]{{1},{2},{3}},closed);
       case "getBigDecimal" -> new BigDecimal(calls);

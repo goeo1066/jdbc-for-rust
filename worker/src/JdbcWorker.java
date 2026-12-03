@@ -1163,6 +1163,18 @@ public final class JdbcWorker {
     }
   }
 
+  static boolean oracleCancellation(SQLException error) {
+    // Preserve the outer SQLState/code, but recognize a documented recursive SQL
+    // envelope only when it contains the specific cancelled-operation error.
+    SQLException current = error;
+    for (int i=0; current!=null && i<16; i++, current=current.getNextException()) {
+      if (current.getErrorCode()==1013) return true;
+      if (current.getErrorCode()==604 && current.getMessage()!=null
+          && current.getMessage().contains("ORA-01013:")) return true;
+    }
+    return false;
+  }
+
   static void failure(String id, Throwable error) {
     failure(id, error, null);
   }
@@ -1210,7 +1222,7 @@ public final class JdbcWorker {
         if (operation.timedOut) kind = "timeout";
         else if (operation.cancelled && product.equals("SQLite") && vendor != null && vendor == 9)
           kind = "cancelled";
-        else if (operation.cancelled && product.equals("Oracle") && vendor != null && vendor == 1013)
+        else if (operation.cancelled && product.equals("Oracle") && oracleCancellation((SQLException) error))
           kind = "cancelled";
       }
       if (operation != null && (operation.implicitCommitPossible || operation.cleanupUncertain))

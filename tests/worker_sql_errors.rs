@@ -266,7 +266,7 @@ fn worksheet_unknown_counts_and_failed_recovery_are_never_success() {
 #[test]
 #[ignore = "requires built Java fixture JAR"]
 fn callable_producer_survives_sibling_close_and_registration_fallback_never_executes_twice() {
-    for suffix in ["standard", "fallback", "closefail"] {
+    for suffix in ["standard", "fallback", "closefail", "cancelwrapped"] {
         let mut s = Session::connect(
             RuntimeConfig {
                 java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
@@ -298,6 +298,19 @@ fn callable_producer_survives_sibling_close_and_registration_fallback_never_exec
                 })
                 .collect(),
         };
+        if suffix == "cancelwrapped" {
+            let handle = s.cancellation_handle();
+            let controller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                handle.cancel().unwrap();
+            });
+            let error = s.call(&request, ExecuteOptions::default()).unwrap_err();
+            controller.join().unwrap();
+            assert_eq!(error.kind, ErrorKind::Cancelled);
+            assert_eq!(error.vendor_code, Some(604));
+            assert_eq!(error.sql_state.as_deref(), Some("60000"));
+            continue;
+        }
         let call = s
             .call(
                 &request,

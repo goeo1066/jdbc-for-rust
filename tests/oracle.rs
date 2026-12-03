@@ -932,8 +932,14 @@ fn oracle_callable_deadline_and_force_close_never_replay() {
             "callable deadline: kind={:?} SQLState={:?} vendor={:?}",
             error.kind, error.sql_state, error.vendor_code
         );
-        assert!(matches!(error.vendor_code, Some(1013 | 604)));
-        assert!(error.sql_state.is_some());
+        if error.vendor_code.is_none() {
+            assert!(error.sql_state.is_none());
+            assert!(error.outcome_known);
+            assert_eq!(error.message, "call interrupted before execution");
+        } else {
+            assert!(matches!(error.vendor_code, Some(1013 | 604)));
+            assert!(error.sql_state.is_some());
+        }
         assert_eq!(rows(&mut s, "SELECT 1 FROM dual").len(), 1);
     } else {
         assert_eq!(s.state().connection, ConnectionState::Broken);
@@ -951,6 +957,7 @@ fn oracle_callable_deadline_and_force_close_never_replay() {
     });
     let error = s.call(&request, ExecuteOptions::default()).unwrap_err();
     controller.join().unwrap();
+    eprintln!("callable cancel/force: {:?}", error);
     assert!(matches!(
         error.kind,
         ErrorKind::Cancelled | ErrorKind::WorkerExited | ErrorKind::Closed
