@@ -626,3 +626,165 @@ fn oracle_cpu_cancellation_control() {
     }
     let _ = s.close(ClosePolicy::RollbackPending);
 }
+
+fn call_parameter(
+    index: u32,
+    direction: ParameterMode,
+    sql_type: i32,
+    value: Option<Value>,
+) -> CallParameter {
+    CallParameter {
+        index,
+        direction,
+        sql_type,
+        value,
+        scale_or_length: 0,
+        type_name: None,
+    }
+}
+fn call_name(name: &str) -> Vec<String> {
+    vec!["JDBC_TEST_CALLS".into(), name.into()]
+}
+fn call_count(session: &mut Session) -> Value {
+    let result = session
+        .call(
+            &CallRequest {
+                name: call_name("EXECUTIONS"),
+                has_return: true,
+                parameters: vec![call_parameter(1, ParameterMode::Out, 2, None)],
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap();
+    let CallValue::Scalar(value) = result.outputs[0].value.clone() else {
+        panic!("scalar return")
+    };
+    session.close_call(result.call_id).unwrap();
+    value
+}
+#[test]
+#[ignore = "requires isolated Oracle fixture with JDBC_TEST_CALLS package"]
+fn oracle_explicit_out_function_multiple_cursor_lifetimes_and_no_replay() {
+    let mut session = connect();
+    assert_eq!(call_count(&mut session), Value::Decimal("0".into()));
+    let result = session
+        .call(
+            &CallRequest {
+                name: call_name("OPEN_RESULTS"),
+                has_return: false,
+                parameters: vec![
+                    call_parameter(1, ParameterMode::In, 2, Some(Value::Decimal("3".into()))),
+                    call_parameter(2, ParameterMode::Out, 2012, None),
+                    call_parameter(3, ParameterMode::Out, 2012, None),
+                    call_parameter(4, ParameterMode::Out, 2012, None),
+                    call_parameter(5, ParameterMode::Out, 2012, None),
+                    call_parameter(6, ParameterMode::Out, 12, None),
+                    call_parameter(7, ParameterMode::Out, 2, None),
+                ],
+            },
+            ExecuteOptions {
+                page_rows: 1,
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.outputs.len(), 6);
+    let cursor = |index: usize| match &result.outputs[index].value {
+        CallValue::Cursor { result_id, .. } => *result_id,
+        _ => panic!("cursor"),
+    };
+    let a = cursor(0);
+    let b = cursor(1);
+    let empty = cursor(3);
+    assert!(matches!(result.outputs[2].value, CallValue::NullCursor));
+    assert!(matches!(&result.outputs[4].value,CallValue::Scalar(Value::Text(t)) if t=="한글"));
+    assert!(
+        matches!(&result.outputs[5].value,CallValue::Scalar(Value::Decimal(t)) if t=="9007199254740993")
+    );
+    assert!(session.fetch_call(a, 1).unwrap().has_more);
+    session.close_call_cursor(a).unwrap();
+    assert!(session.fetch_call(a, 1).is_err());
+    let page = session.fetch_call(b, 1).unwrap();
+    assert_eq!(
+        page.rows[0],
+        vec![Value::Text("한글;cursor".into()), Value::Null]
+    );
+    assert!(!page.has_more);
+    let page = session.fetch_call(empty, 1).unwrap();
+    assert!(page.rows.is_empty());
+    assert!(!page.has_more);
+    assert_eq!(
+        session
+            .execute("SELECT 1 FROM dual", &[], ExecuteOptions::default())
+            .unwrap_err()
+            .kind,
+        ErrorKind::Busy
+    );
+    session.close_call(result.call_id).unwrap();
+    assert!(session.close_call(result.call_id).is_err());
+    assert_eq!(call_count(&mut session), Value::Decimal("1".into()));
+    let ambiguous = session
+        .call(
+            &CallRequest {
+                name: call_name("OVERLOADED"),
+                has_return: false,
+                parameters: vec![call_parameter(
+                    1,
+                    ParameterMode::In,
+                    2,
+                    Some(Value::Decimal("1".into())),
+                )],
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(ambiguous.kind, ErrorKind::Unsupported);
+    assert_eq!(call_count(&mut session), Value::Decimal("1".into()));
+    for _ in 0..20 {
+        let result = session
+            .call(
+                &CallRequest {
+                    name: call_name("OPEN_RETURN"),
+                    has_return: true,
+                    parameters: vec![
+                        call_parameter(1, ParameterMode::Out, 2012, None),
+                        call_parameter(2, ParameterMode::In, 2, Some(Value::Decimal("3".into()))),
+                    ],
+                },
+                ExecuteOptions {
+                    page_rows: 1,
+                    ..ExecuteOptions::default()
+                },
+            )
+            .unwrap();
+        let CallValue::Cursor { result_id, .. } = result.outputs[0].value else {
+            panic!("return cursor")
+        };
+        let mut count = 0;
+        loop {
+            let page = session.fetch_call(result_id, 1).unwrap();
+            count += page.rows.len();
+            if !page.has_more {
+                break;
+            }
+        }
+        assert_eq!(count, 3);
+        session.close_call(result.call_id).unwrap();
+    }
+    assert_eq!(call_count(&mut session), Value::Decimal("21".into()));
+    session.set_auto_commit(false).unwrap();
+    let result = session
+        .call(
+            &CallRequest {
+                name: call_name("EXECUTIONS"),
+                has_return: true,
+                parameters: vec![call_parameter(1, ParameterMode::Out, 2, None)],
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(session.state().transaction, TransactionState::Unknown);
+    session.close_call(result.call_id).unwrap();
+    session.rollback().unwrap();
+    session.close(ClosePolicy::RollbackPending).unwrap();
+}

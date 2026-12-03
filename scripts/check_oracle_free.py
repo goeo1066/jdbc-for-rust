@@ -82,6 +82,7 @@ begin
   return 1;
 end;
 /
+{(ROOT / "tests/fixtures/oracle_calls.sql").read_text()}
 select banner_full from v$version;
 exit
 """

@@ -285,6 +285,8 @@ pub struct Session {
     capabilities: Capabilities,
     streaming_eligible: bool,
     active_result: Option<ActiveResult>,
+    active_call: Option<CallId>,
+    call_results: HashMap<u64, ActiveResult>,
     max_frame: usize,
     dialect: SqlDialect,
 }
@@ -638,6 +640,8 @@ impl Session {
             capabilities: Capabilities::default(),
             streaming_eligible: false,
             active_result: None,
+            active_call: None,
+            call_results: HashMap::new(),
             max_frame: runtime.max_frame_bytes,
             dialect,
         };
@@ -748,7 +752,7 @@ impl Session {
         updates: &[TypedUpdate],
         options: ExecuteOptions,
     ) -> Result<ApplyOutcome> {
-        if self.active_result.is_some() {
+        if self.active_result.is_some() || self.active_call.is_some() {
             return Err(self.shared.failure(
                 ErrorKind::Busy,
                 "close active results before Apply",
@@ -804,6 +808,270 @@ impl Session {
                 .failure(ErrorKind::Protocol, "invalid Apply outcome", false)
         })
     }
+    /// Execute one explicitly described Oracle routine. Always close the returned call,
+    /// including calls containing only scalars, NULL cursors, or exhausted cursors.
+    pub fn call(&mut self, request: &CallRequest, options: ExecuteOptions) -> Result<CallResult> {
+        if self.active_result.is_some() || self.active_call.is_some() {
+            return Err(self.shared.failure(
+                ErrorKind::Busy,
+                "close active results before calling",
+                true,
+            ));
+        }
+        if self.dialect != SqlDialect::Oracle {
+            return Err(self.shared.failure(
+                ErrorKind::Unsupported,
+                "callable OUT support is Oracle-only",
+                true,
+            ));
+        }
+        if request.name.is_empty()
+            || request.name.len() > 3
+            || request
+                .name
+                .iter()
+                .any(|n| n.is_empty() || n.len() > 128 || n.chars().any(char::is_control))
+            || request.parameters.len() > 64
+            || (request.has_return && request.parameters.is_empty())
+        {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "invalid callable identifiers or parameter count",
+                true,
+            ));
+        }
+        for (i, p) in request.parameters.iter().enumerate() {
+            if p.index != i as u32 + 1
+                || (request.has_return && i == 0 && p.direction != ParameterMode::Out)
+                || (p.direction != ParameterMode::Out && p.value.is_none())
+                || (p.sql_type == 2012 && p.direction != ParameterMode::Out)
+            {
+                return Err(self.shared.failure(
+                    ErrorKind::InvalidArgument,
+                    "invalid call parameter index, direction or input",
+                    true,
+                ));
+            }
+            if p.direction != ParameterMode::In
+                && !matches!(
+                    p.sql_type,
+                    2012 | 2 | 3 | -5 | 4 | 5 | -6 | 16 | -7 | 12 | -9 | 1 | -15 | -3 | -2
+                )
+            {
+                return Err(self.shared.failure(
+                    ErrorKind::Unsupported,
+                    "unsupported OUT scalar JDBC type",
+                    true,
+                ));
+            }
+        }
+        let mut counter = BudgetWriter::new(self.max_frame.saturating_sub(4096), false);
+        serde_json::to_writer(&mut counter, request).map_err(|_| {
+            self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "call exceeds request budget",
+                true,
+            )
+        })?;
+        let mut body = self.options(&options)?;
+        body["request"] = serde_json::to_value(request).map_err(|_| {
+            self.shared
+                .failure(ErrorKind::InvalidArgument, "invalid call request", true)
+        })?;
+        let response = self.shared.request(
+            "call",
+            body,
+            query_request_budget(self.dialect, self.shared.timeout, options.query_timeout),
+        )?;
+        let decoded = (|| -> Result<CallResult> {
+            let protocol = || {
+                self.shared
+                    .failure(ErrorKind::Protocol, "invalid call response", false)
+            };
+            let token = response["call_id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(protocol)?;
+            let call_id = CallId {
+                generation: self.generation,
+                token,
+            };
+            let wire = response["outputs"].as_array().ok_or_else(protocol)?;
+            let expected: Vec<_> = request
+                .parameters
+                .iter()
+                .filter(|p| p.direction != ParameterMode::In)
+                .collect();
+            if wire.len() != expected.len() {
+                return Err(protocol());
+            }
+            let mut outputs = Vec::new();
+            let mut results = HashMap::new();
+            for (entry, parameter) in wire.iter().zip(expected) {
+                if entry["index"].as_u64() != Some(parameter.index as u64) {
+                    return Err(protocol());
+                }
+                let value = match entry["kind"].as_str() {
+                    Some("scalar") if parameter.sql_type != 2012 => {
+                        let v: Value = serde_json::from_value(entry["value"].clone())
+                            .map_err(|_| protocol())?;
+                        if value_bytes(&v) > options.max_cell_bytes {
+                            return Err(protocol());
+                        }
+                        CallValue::Scalar(v)
+                    }
+                    Some("null_cursor") if parameter.sql_type == 2012 => CallValue::NullCursor,
+                    Some("cursor") if parameter.sql_type == 2012 => {
+                        let token = entry["result_id"]
+                            .as_str()
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .filter(|n| *n > 0)
+                            .ok_or_else(protocol)?;
+                        let columns: Vec<Column> = serde_json::from_value(entry["columns"].clone())
+                            .map_err(|_| protocol())?;
+                        if columns.is_empty()
+                            || columns.len() > 4096
+                            || columns
+                                .iter()
+                                .enumerate()
+                                .any(|(i, c)| c.ordinal != i as u32 + 1)
+                        {
+                            return Err(protocol());
+                        }
+                        let result_id = ResultId {
+                            generation: self.generation,
+                            token,
+                        };
+                        if results
+                            .insert(
+                                token,
+                                ActiveResult {
+                                    id: result_id,
+                                    page_rows: options.page_rows,
+                                    columns: columns.len(),
+                                    rows_read: 0,
+                                    row_limit: options.row_limit,
+                                    max_page_bytes: options.max_page_bytes,
+                                    max_cell_bytes: options.max_cell_bytes,
+                                    query_timeout: options.query_timeout,
+                                },
+                            )
+                            .is_some()
+                        {
+                            return Err(protocol());
+                        }
+                        CallValue::Cursor { result_id, columns }
+                    }
+                    _ => return Err(protocol()),
+                };
+                outputs.push(CallOutput {
+                    index: parameter.index,
+                    value,
+                });
+            }
+            let mut counter = BudgetWriter::new(options.max_page_bytes, false);
+            serde_json::to_writer(&mut counter, wire).map_err(|_| protocol())?;
+            self.active_call = Some(call_id);
+            self.call_results = results;
+            Ok(CallResult { call_id, outputs })
+        })();
+        if decoded.is_err() {
+            let _ = self.shared.force_close();
+        }
+        decoded
+    }
+    pub fn fetch_call(&mut self, result: ResultId, page_rows: u32) -> Result<Page> {
+        let mut active = self
+            .call_results
+            .get(&result.token)
+            .copied()
+            .filter(|r| r.id == result)
+            .ok_or_else(|| {
+                self.shared.failure(
+                    ErrorKind::InvalidArgument,
+                    "foreign, closed or exhausted call result",
+                    true,
+                )
+            })?;
+        if page_rows == 0 || page_rows > active.page_rows {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "invalid call page size",
+                true,
+            ));
+        }
+        let response = self.shared.request(
+            "call_fetch",
+            json!({"result_id":result.token.to_string(),"page_rows":page_rows}),
+            query_request_budget(self.dialect, self.shared.timeout, active.query_timeout),
+        );
+        let response = match response {
+            Ok(v) => v,
+            Err(e) => {
+                self.active_call = None;
+                self.call_results.clear();
+                return Err(e);
+            }
+        };
+        let decoded = (|| -> Result<Page> {
+            let page: Page = serde_json::from_value(response).map_err(|_| {
+                self.shared
+                    .failure(ErrorKind::Protocol, "invalid call page", false)
+            })?;
+            self.validate_page(&page, &active, page_rows)?;
+            active.rows_read = page.rows_read;
+            if page.has_more {
+                self.call_results.insert(result.token, active);
+            } else {
+                self.call_results.remove(&result.token);
+            }
+            Ok(page)
+        })();
+        if decoded.is_err() {
+            let _ = self.shared.force_close();
+            self.active_call = None;
+            self.call_results.clear();
+        }
+        decoded
+    }
+    pub fn close_call_cursor(&mut self, result: ResultId) -> Result<()> {
+        if !self
+            .call_results
+            .get(&result.token)
+            .is_some_and(|r| r.id == result)
+        {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "foreign, closed or exhausted call result",
+                true,
+            ));
+        }
+        self.shared.request(
+            "call_cursor_close",
+            json!({"result_id":result.token.to_string()}),
+            self.shared.timeout,
+        )?;
+        self.call_results.remove(&result.token);
+        Ok(())
+    }
+    pub fn close_call(&mut self, call: CallId) -> Result<()> {
+        if self.active_call != Some(call) {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "foreign or stale call",
+                true,
+            ));
+        }
+        self.shared.request(
+            "call_close",
+            json!({"call_id":call.token.to_string()}),
+            self.shared.timeout,
+        )?;
+        self.active_call = None;
+        self.call_results.clear();
+        Ok(())
+    }
     pub fn execute(
         &mut self,
         sql: &str,
@@ -844,7 +1112,7 @@ impl Session {
                 error.session_state = self.state();
                 error
             })?;
-        if self.active_result.is_some() {
+        if self.active_result.is_some() || self.active_call.is_some() {
             return Err(self.shared.failure(
                 ErrorKind::Busy,
                 "close the active result before executing another operation",
@@ -1033,7 +1301,7 @@ impl Session {
         request: MetadataRequest,
         options: ExecuteOptions,
     ) -> Result<QueryResult> {
-        if self.active_result.is_some() {
+        if self.active_result.is_some() || self.active_call.is_some() {
             return Err(self.shared.failure(
                 ErrorKind::Busy,
                 "close the active result before metadata",
@@ -1053,7 +1321,7 @@ impl Session {
         self.query_result(response, &options)
     }
     fn transaction(&mut self, op: &str, body: Json) -> Result<()> {
-        if self.active_result.is_some() {
+        if self.active_result.is_some() || self.active_call.is_some() {
             return Err(self.shared.failure(
                 ErrorKind::Busy,
                 "close the active result before changing transaction state",
@@ -1114,6 +1382,8 @@ impl Session {
             return Err(error);
         }
         self.active_result = None;
+        self.active_call = None;
+        self.call_results.clear();
         self.shared.force_close()
     }
 }

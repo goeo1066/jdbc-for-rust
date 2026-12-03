@@ -63,6 +63,7 @@ begin
   return 1;
 end;
 /
+{(ROOT / "tests/fixtures/oracle_calls.sql").read_text()}
 select JDBC_TEST_SLEEP(0) from dual;
 connect admin/{env['ADMIN_PASSWORD']}@myatp_low
 revoke create procedure from jdbc_matrix;
