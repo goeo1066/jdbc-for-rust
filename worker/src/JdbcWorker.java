@@ -43,6 +43,7 @@ public final class JdbcWorker {
   static String callId;
   static final Map<String, Cursor> callCursors = new LinkedHashMap<>();
   static URLClassLoader driverLoader;
+  static final String APPLY_SAVEPOINT = "JDBC_APPLY_" + UUID.randomUUID().toString().replace("-", "").substring(0,16);
 
   static final class Operation {
     final String id;
@@ -552,6 +553,13 @@ public final class JdbcWorker {
     return object("savepoints", savepoints, "callable_ref_cursors", product.equals("Oracle") ? "supported" : "unsupported");
   }
 
+  static void releaseApplySavepoint(Savepoint savepoint) throws SQLException {
+    // ojdbc17 on actual 19c/26ai rejects releaseSavepoint (ORA-17023). Oracle's
+    // named savepoint is reused per session: resetting the same name moves the mark,
+    // bounding retained savepoints to one until explicit commit/rollback clears it.
+    if (!product.equals("Oracle")) connection.releaseSavepoint(savepoint);
+  }
+
   static JsonObject apply(JsonObject body, Operation operation) throws Exception {
     noCursor();
     if (!(tx.equals("manual_idle") || tx.equals("manual_active")) || connection.getAutoCommit())
@@ -562,7 +570,8 @@ public final class JdbcWorker {
     if (updates.isEmpty() || updates.size() > 1000)
       throw new Problem("invalid_argument", "Apply requires 1..1000 updates");
     String previous = tx;
-    Savepoint savepoint = connection.setSavepoint();
+    Savepoint savepoint = product.equals("Oracle")
+        ? connection.setSavepoint(APPLY_SAVEPOINT) : connection.setSavepoint();
     ScheduledFuture<?> timer = deadline(operation, number(body, "query_timeout_ms", 0, Integer.MAX_VALUE));
     boolean rolledBack = false;
     boolean rollbackAttempted = false;
@@ -583,13 +592,13 @@ public final class JdbcWorker {
             connection.rollback(savepoint);
             rolledBack = true;
             tx = previous;
-            connection.releaseSavepoint(savepoint);
+            releaseApplySavepoint(savepoint);
             return object("kind", "conflict", "index", i, "affected", count < 0 ? null : count);
           }
         } finally { operation.statement = null; }
       }
       if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
-      connection.releaseSavepoint(savepoint);
+      releaseApplySavepoint(savepoint);
       return object("kind", "applied", "rows", updates.size());
     } catch (Exception error) {
       try {
@@ -605,7 +614,7 @@ public final class JdbcWorker {
       }
       // Savepoint release failure does not undo a confirmed rollback. Preserve original error.
       if (operation.recovered && !rolledBack) {
-        try { connection.releaseSavepoint(savepoint); } catch (Exception ignored) { }
+        try { releaseApplySavepoint(savepoint); } catch (Exception ignored) { }
       }
       throw error;
     } finally {
