@@ -16,7 +16,7 @@ One frozen Rust executable and worker ran for 13,200 seconds on Apple Silicon ma
 
 Each iteration exercised real typed values, bounded result pages, visibility across two sessions and recovery after an intentionally invalid SQL statement. Every twentieth iteration cancelled a PostgreSQL sleep. Every hundredth iteration recycled a worker, alternating graceful closure with termination during a query. Median combined worker RSS by successive half-hour windows was 358.9, 353.1, 353.5, 356.9, 352.2, 358.6, 361.7 and 361.2 MiB. The final window covers ten minutes.
 
-A separate observer sampled the isolated server during the closing portion of the test. After the workload exited successfully, its table was gone and no session was idle in a transaction. One other client backend remained. The observer did not attribute each individual socket or count the driver's internal statement objects.
+A separate observer sampled the isolated server during the closing portion of the test. After the workload exited successfully, its table was gone and no session was idle in a transaction. One other client backend was visible in that immediate sample. A later check of the same database at about 00:56 UTC on December 3 found zero other client backends. The observer did not attribute each individual socket or count the driver's internal statement objects.
 
 Reproduce the workload on a disposable PostgreSQL fixture with the connection settings in [the validation guide](VALIDATION.md).
 
