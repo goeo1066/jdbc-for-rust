@@ -11,6 +11,8 @@ JDBC drivers or a stable production release.
 
 For the native SQL editor, grid and schema browser, see [DB Workbench](https://github.com/goeo1066/db-workbench). Download the runtime ZIP for your OS from [JDBC for Rust releases](https://github.com/goeo1066/jdbc-for-rust/releases). The desktop app download includes its own matching runtime.
 
+[다음 워크시트 개발판의 JDBC 계약 및 검수 계획](docs/WORKSHEET-JDBC-PLAN.ko.md)
+
 ## Current scope
 
 - PostgreSQL: typed query/update results, prepared parameters, finite page/row

@@ -313,3 +313,8 @@ For Oracle execute and each fetch request, the supervisor budget is min(runtime.
 Test-only cleanup may retry DROP of its own random fixture table for ORA-00054 only, at most20attempts separated by500ms. This handles server DML-lock release after a killed client; it is not a retry of application writes or a Docker/test-suite retry. All other errors fail immediately and the container is removed in finally.
 
 Oracle fixture scripts build an isolated jlink client runtime from the selected JDK17 and the product module list. Only javac/jlink/keytool tooling uses the full JDK; every JDBC test worker uses the reduced runtime. Success-only evidence contains public version/hash/module fields, never credentials or local connection addresses. Full-JDK runs remain separate historical evidence.
+
+
+## 워크시트 런타임 추가 설계
+
+JDBC-TX/CELL/REF의 bootstrap, typed conditional DML/savepoint, Oracle OUT/function return 수명은 [한국어 설계·검수 계획](WORKSHEET-JDBC-PLAN.ko.md)에 구체화했다. 구현 전 계획이며 기존 API/지원 판정을 확대하지 않는다.

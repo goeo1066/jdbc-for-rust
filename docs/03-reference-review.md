@@ -219,3 +219,8 @@ therefore cannot be generalized to all19c TCPS statements or attributed solely t
 TLS transport. It remains necessary to bound uncooperative statement paths.
 
 The prior Oracle runs used full JAVA_HOME/bin/java and therefore did not prove reduced-JRE compatibility. Repeating the same tests with the product jlink module list closes that packaging gap without expanding claimed DB functionality. [Java17 jlink reference](https://docs.oracle.com/en/java/javase/17/docs/specs/man/jlink.html) explains module dependency resolution; test success rather than loading alone remains the acceptance criterion.
+
+
+## 워크시트 공식 근거·정합성 검토
+
+[한국어 설계·검수 계획](WORKSHEET-JDBC-PLAN.ko.md)은 Java17 JDBC 및 Oracle19c/26ai 공식 문서를 대조한다. v1 복수 결과는 명시적 복수 OUT이며 implicit results와 SELECT 중첩 cursor는 후속이다. ManualFailed/savepoint와 단일 cursor/공유 producer 충돌은 구현 전 해결 gate다.

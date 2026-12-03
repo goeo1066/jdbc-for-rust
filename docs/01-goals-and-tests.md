@@ -1,5 +1,15 @@
 # JDBC for Rust — 1. 전체 기능·목표·검증 계획
 
+## 다음 워크시트 개발판의 런타임 목표
+
+별도 클라이언트의 수동 커밋과 셀 편집, Oracle 커서 결과에 필요한 계약이다. 세 항목 모두 `계획`이며 기존 호환성 표의 지원 판정은 그대로 적용한다. [런타임 설계와 인수 시험](WORKSHEET-JDBC-PLAN.ko.md)
+
+| ID | 목표 | 인수 시험 |
+|---|---|---|
+| JDBC-TX | 소비자가 첫 사용자 SQL 이전에 요청한 트랜잭션 모드를 확인한다. | 설정·실제 상태 일치, 두 세션 가시성, 미지원·설정 오류·연결 단절 시 재전송 횟수를 검증한다. |
+| JDBC-CELL | 같은 세션 안에서 타입 바인딩된 조건부 행 갱신과 배치 복구에 필요한 증거를 제공한다. | 복합키, SQL NULL, update count, savepoint와 기존 미커밋 DML 보존을 실DB에서 확인한다. |
+| JDBC-REF | Oracle 호출로 생성된 결과의 수명과 페이지 처리를 보장한다. | Oracle 19c와 26ai에서 함수·OUT, 복수 결과·빈 결과·오류·취소·반복 종료, 호출 횟수와 자원 회수를 검증한다. |
+
 > Planning/history document: later correction sections supersede initial proposals.
 > Actual completion is tracked in VALIDATION, COMPATIBILITY and POSTGRES-VERSIONS;
 > planned features and workflow definitions are not test passes.
