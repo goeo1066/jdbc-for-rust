@@ -252,3 +252,63 @@ classifies Timeout. A provider can ignore cancellation, so capabilities are not
 strengthened from a single endpoint. If connect fails (including malformed
 capabilities), no Session escapes; the returned error reflects supervisor teardown
 while retaining any original driver SQLState/vendor code.
+
+## Worksheet additions (source-compatible existing entry points)
+
+Existing `Session::connect`, `execute`, `QueryResult`, `Capabilities` and typed
+values keep their signatures. The additive worksheet API is:
+
+```rust,ignore
+Session::connect_with_mode(RuntimeConfig, DriverConfig, ConnectOptions, TransactionMode) -> Result<Session>
+Session::worksheet_capabilities(&mut self) -> Result<WorksheetCapabilities>
+Session::apply_updates(&mut self, &[TypedUpdate], ExecuteOptions) -> Result<ApplyOutcome>
+Session::call(&mut self, &CallRequest, ExecuteOptions) -> Result<CallResult>
+Session::fetch_call(&mut self, ResultId, u32) -> Result<Page>
+Session::close_call_cursor(&mut self, ResultId) -> Result<()>
+Session::close_call(&mut self, CallId) -> Result<()>
+```
+
+- `TransactionMode`: AutoCommit, Manual, ManualWhenSupported. The last mode probes
+  unknown adapters explicitly using JDBC metadata: supported → verified manual,
+  unsupported → verified auto, unknown/error → failed bootstrap and reaped child.
+  This probe does not promote the old public adapter capabilities.
+- `WorksheetCapabilities { savepoints, callable_ref_cursors }`: both are Support;
+  Default is Unknown. These describe implemented/driver-reported operations,
+  not evidence that every version/platform has passed its tests.
+- `TypedUpdate { sql, parameters }`: exactly one parsed UPDATE, contiguous typed
+  binds. Caller owns identifier provenance and original-value/complete-PK predicates.
+  At most1,000 updates; the serialized request must fit the existing frame budget.
+- `ApplyOutcome::Applied { rows }` means every UPDATE reported exactly1 affected
+  row within the current manual transaction, **not committed**.
+  `Conflict { index, affected }` uses a zero-based index and is emitted only after
+  confirmed rollback-to-savepoint. None means unknown count, never zero or success.
+  SQL errors retain their driver fields. Failed rollback leaves Unknown. No writes
+  are replayed; no whole-transaction rollback or commit is substituted.
+- Oracle uses one private random named savepoint per session because actual
+  ojdbc17 rejects releaseSavepoint. Reusing the name replaces the mark; explicit
+  commit/full rollback clears it. Other drivers use normal savepoint release.
+- `CallRequest { name: Vec<String>, parameters: Vec<CallParameter>, has_return }`:
+ 1–3 raw case-sensitive identifier components, individually quoted by the worker;
+  at most64 contiguous parameters and16 OUT cursors. Each CallParameter contains
+  index, direction (In/Out/InOut), optional input Value, sql_type, scale_or_length,
+  optional type_name. A function return occupies index1 and must be Out.
+- `CallResult { call_id, outputs }`; each output has index and CallValue:
+  Scalar(Value), NullCursor, or Cursor{result_id, columns}. Initial response has no
+  row pages. Explicit close_call is required even after all child cursors finish.
+  close_call_cursor closes one still-active cursor without its sibling's producer.
+  Exhausted, closed, or foreign cursor handles cannot be fetched. Calls block
+  ordinary execution and transaction boundaries until closed. A manual call is
+  conservatively Unknown because internal procedure commits cannot be ruled out.
+- Oracle v1 supports direct uniquely visible routines. ALL_PROCEDURES resolves
+  at most2 rows and rejects missing/ambiguous/overloaded targets before execution;
+  synonyms, implicit results, SELECT-nested cursors and REF IN/INOUT remain out of
+  scope. Scalar OUT types and registration fallback limits are in the
+  [detailed design](WORKSHEET-JDBC-PLAN.ko.md). Fallback never repeats execute.
+- Call execution/fetch and Apply retain bounded request deadlines, cancel intent,
+  typed values and per-cell/page/frame limits. Oracle recursive cancellation can
+  preserve vendor604/SQLState60000 instead of direct1013; Timeout comes from the
+  independent deadline. Forced recovery remains Broken/Unknown.
+
+Older workers reject the new operation names before executing their payload.
+Consumers must handle Unsupported rather than silently using an unsafe SQL path.
+See [version-specific evidence](WORKSHEET-VALIDATION.md).

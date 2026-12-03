@@ -7,6 +7,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 fn connect(path: &Path) -> Session {
+    connect_mode(path, TransactionMode::AutoCommit)
+}
+fn connect_mode(path: &Path, mode: TransactionMode) -> Session {
     let runtime = RuntimeConfig {
         java_path: env::var("JDBC_TEST_JAVA").expect("JDBC_TEST_JAVA").into(),
         worker_jar: env::var("JDBC_TEST_WORKER")
@@ -22,7 +25,7 @@ fn connect(path: &Path) -> Session {
         ],
         class_name: "org.sqlite.JDBC".into(),
     };
-    Session::connect(
+    Session::connect_with_mode(
         runtime,
         driver,
         ConnectOptions {
@@ -30,6 +33,7 @@ fn connect(path: &Path) -> Session {
             properties: BTreeMap::new(),
             connect_timeout: Duration::from_secs(10),
         },
+        mode,
     )
     .unwrap()
 }
@@ -381,4 +385,102 @@ fn sqlite_failed_transaction_requires_explicit_rollback() {
     );
     s.rollback().unwrap();
     s.close(ClosePolicy::RollbackPending).unwrap();
+}
+
+#[test]
+#[ignore = "requires JDBC_TEST_SQLITE_JAR and built Java worker"]
+fn sqlite_atomic_apply_preserves_prior_work_and_reports_conflicts() {
+    let file = env::temp_dir().join(format!(
+        "jdbc-apply-{}-{}.sqlite",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut a = connect(&file);
+    update(
+        &mut a,
+        "CREATE TABLE edits (k1 INTEGER, k2 INTEGER, a TEXT, b TEXT, PRIMARY KEY(k1,k2), CHECK(a != 'bad'))",
+    );
+    update(
+        &mut a,
+        "INSERT INTO edits VALUES (1,2,'old',NULL),(2,3,'second','b')",
+    );
+    let mut observer = connect(&file);
+    a.close(ClosePolicy::RollbackPending).unwrap();
+    let mut a = connect_mode(&file, TransactionMode::ManualWhenSupported);
+    assert_eq!(a.state().transaction, TransactionState::ManualIdle);
+    assert_eq!(
+        a.worksheet_capabilities().unwrap().savepoints,
+        Support::Supported
+    );
+    update(&mut a, "INSERT INTO edits VALUES (9,9,'prior','pending')");
+    let item = |id: i32, old: &str, new: &str| TypedUpdate {
+        sql: "UPDATE edits SET a=? WHERE k1=? AND k2=? AND a=? AND b IS NULL".into(),
+        parameters: vec![
+            (Value::Text(new.into()), 12),
+            (Value::Int32(id), 4),
+            (Value::Int32(2), 4),
+            (Value::Text(old.into()), 12),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (value, sql_type))| Parameter {
+            index: i as u32 + 1,
+            value,
+            sql_type,
+            scale_or_length: 0,
+            type_name: None,
+        })
+        .collect(),
+    };
+    let outcome = a
+        .apply_updates(
+            &[item(1, "old", "first"), item(2, "missing", "second")],
+            ExecuteOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Conflict {
+            index: 1,
+            affected: Some(0)
+        }
+    );
+    assert_eq!(
+        rows(&mut a, "SELECT a FROM edits WHERE k1=1")[0][0],
+        Value::Text("old".into())
+    );
+    assert_eq!(rows(&mut a, "SELECT a FROM edits WHERE k1=9").len(), 1);
+    assert!(rows(&mut observer, "SELECT a FROM edits WHERE k1=9").is_empty());
+    let error = a
+        .apply_updates(
+            &[item(1, "old", "first"), item(1, "first", "bad")],
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert!(error.vendor_code.is_some());
+    assert_eq!(a.state().transaction, TransactionState::ManualActive);
+    assert_eq!(
+        rows(&mut a, "SELECT a FROM edits WHERE k1=1")[0][0],
+        Value::Text("old".into())
+    );
+    assert_eq!(
+        a.apply_updates(&[item(1, "old", "한글")], ExecuteOptions::default())
+            .unwrap(),
+        ApplyOutcome::Applied { rows: 1 }
+    );
+    assert_eq!(
+        rows(&mut observer, "SELECT a FROM edits WHERE k1=1")[0][0],
+        Value::Text("old".into())
+    );
+    a.commit().unwrap();
+    assert_eq!(
+        rows(&mut observer, "SELECT a FROM edits WHERE k1=1")[0][0],
+        Value::Text("한글".into())
+    );
+    a.close(ClosePolicy::RollbackPending).unwrap();
+    observer.close(ClosePolicy::RollbackPending).unwrap();
+    fs::remove_file(file).unwrap();
 }

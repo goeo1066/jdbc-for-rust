@@ -39,7 +39,11 @@ public final class JdbcWorker {
   static int maxFrame;
   static Cursor cursor;
   static long nextResult = 1;
+  static CallableStatement callable;
+  static String callId;
+  static final Map<String, Cursor> callCursors = new LinkedHashMap<>();
   static URLClassLoader driverLoader;
+  static final String APPLY_SAVEPOINT = "JDBC_APPLY_" + UUID.randomUUID().toString().replace("-", "").substring(0,16);
 
   static final class Operation {
     final String id;
@@ -48,6 +52,7 @@ public final class JdbcWorker {
     volatile boolean timedOut;
     volatile boolean implicitCommitPossible;
     volatile boolean cleanupUncertain;
+    boolean recovered;
 
     Operation(String id) {
       this.id = id;
@@ -81,6 +86,7 @@ public final class JdbcWorker {
     JsonArray lookahead;
     boolean end;
     boolean checkMore = true;
+    boolean fromCall;
 
     Cursor(ResultSet rows, Statement statement, JsonObject options) throws Exception {
       this.id = Long.toString(nextResult++);
@@ -142,7 +148,7 @@ public final class JdbcWorker {
                 finish(operation);
                 success(id, result);
               } catch (Throwable error) {
-                cleanupAfterFailure(op, error);
+                if (!operation.recovered) cleanupAfterFailure(op, error);
                 finish(operation);
                 failure(id, error, operation);
               }
@@ -168,10 +174,38 @@ public final class JdbcWorker {
   static JsonObject dispatch(String op, JsonObject body, Operation operation) throws Exception {
     if (op.equals("connect")) return connect(body);
     if (connection == null || closed) throw new Problem("closed", "connection is closed");
-    if (tx.equals("manual_failed") && !Set.of("rollback", "close", "close_result").contains(op))
+    if (tx.equals("manual_failed") && !Set.of("rollback", "close", "close_result", "call_close", "call_cursor_close").contains(op))
       throw new Problem("invalid_argument", "rollback the failed transaction before continuing");
     return switch (op) {
       case "execute" -> execute(body, operation);
+      case "worksheet_capabilities" -> worksheetCapabilities();
+      case "transaction_support" -> {
+        noCursor();
+        String support = "unknown";
+        try { support = connection.getMetaData().supportsTransactions() ? "supported" : "unsupported"; }
+        catch (SQLFeatureNotSupportedException ignored) { }
+        yield object("transactions", support);
+      }
+      case "apply" -> apply(body, operation);
+      case "call" -> call(body, operation);
+      case "call_fetch" -> {
+        Cursor c = callCursors.get(string(body, "result_id"));
+        if (c == null) throw new Problem("invalid_argument", "stale call result");
+        operation.statement = callable;
+        ScheduledFuture<?> timer = deadline(operation, c.queryTimeout);
+        try { yield page(c, integer(body, "page_rows", 1, c.pageRows)); }
+        finally { if (timer != null) timer.cancel(false); }
+      }
+      case "call_cursor_close" -> {
+        Cursor c = callCursors.get(string(body, "result_id"));
+        if (c == null) throw new Problem("invalid_argument", "stale call result");
+        closeCallCursor(c); yield object();
+      }
+      case "call_close" -> {
+        if (callable == null || !Objects.equals(callId, string(body, "call_id")))
+          throw new Problem("invalid_argument", "stale call");
+        closeCall(); yield object();
+      }
       case "fetch" -> {
         requireCursor(string(body, "result_id"));
         operation.statement = cursor.statement;
@@ -191,7 +225,10 @@ public final class JdbcWorker {
       case "set_auto_commit" -> {
         noCursor();
         boolean enabled = body.get("enabled").getAsBoolean();
-        if (enabled == connection.getAutoCommit()) yield object();
+        if (enabled == connection.getAutoCommit()) {
+          if (!tx.equals("unknown")) yield object();
+          throw new Problem("unsupported", "transaction state is unknown");
+        }
         if (enabled && !connection.getAutoCommit() && !tx.equals("manual_idle"))
           throw new Problem("invalid_argument", "commit or rollback before enabling auto-commit");
         connection.setAutoCommit(enabled);
@@ -273,7 +310,8 @@ public final class JdbcWorker {
       autoCommit = connection.getAutoCommit();
       if (!autoCommit) {
         connection.setAutoCommit(true);
-        autoCommit = true;
+        autoCommit = connection.getAutoCommit();
+        if (!autoCommit) throw new SQLException("driver did not confirm auto-commit");
       }
       tx = "auto_commit";
     } catch (SQLFeatureNotSupportedException unsupported) {
@@ -367,6 +405,221 @@ public final class JdbcWorker {
         driverVersion,
         "database_version",
         databaseVersion);
+  }
+
+  static void closeCallCursor(Cursor c) throws SQLException {
+    callCursors.remove(c.id);
+    c.rows.close();
+  }
+  static void closeCall() throws SQLException {
+    SQLException failure = null;
+    for (Cursor c : new ArrayList<>(callCursors.values())) {
+      try { closeCallCursor(c); } catch (SQLException e) { if (failure == null) failure = e; }
+    }
+    CallableStatement old = callable;
+    callable = null; callId = null;
+    if (old != null) try { old.close(); } catch (SQLException e) { if (failure == null) failure = e; }
+    if (failure != null) { broken = true; tx = "unknown"; throw failure; }
+  }
+  static String quoteIdentifier(String name) throws Problem {
+    if (name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length > 128
+        || name.chars().anyMatch(c -> Character.isISOControl(c)))
+      throw new Problem("invalid_argument", "invalid callable identifier");
+    return "\"" + name.replace("\"", "\"\"") + "\"";
+  }
+  // Resolve only directly visible routines. Synonyms and overloaded routines are not
+  // implicitly guessed; no user procedure is executed during this bounded check.
+  static void verifyRoutine(List<String> names, Operation operation) throws Exception {
+    String owner;
+    try (PreparedStatement s = connection.prepareStatement("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM DUAL")) {
+      operation.statement = s;
+      try (ResultSet r = s.executeQuery()) { if (!r.next()) throw new Problem("unsupported", "current schema unavailable"); owner = r.getString(1); }
+    }
+    String predicate;
+    List<String> args = new ArrayList<>();
+    if (names.size() == 1) {
+      predicate = "OWNER=? AND OBJECT_NAME=? AND PROCEDURE_NAME IS NULL";
+      args.add(owner); args.add(names.get(0));
+    } else if (names.size() == 2) {
+      predicate = "(OWNER=? AND OBJECT_NAME=? AND PROCEDURE_NAME IS NULL) OR (OWNER=? AND OBJECT_NAME=? AND PROCEDURE_NAME=?)";
+      args.add(names.get(0)); args.add(names.get(1)); args.add(owner); args.add(names.get(0)); args.add(names.get(1));
+    } else {
+      predicate = "OWNER=? AND OBJECT_NAME=? AND PROCEDURE_NAME=?";
+      args.addAll(names);
+    }
+    try (PreparedStatement s = connection.prepareStatement("SELECT SUBPROGRAM_ID FROM ALL_PROCEDURES WHERE " + predicate)) {
+      operation.statement = s; s.setMaxRows(2);
+      for (int i = 0; i < args.size(); i++) s.setString(i + 1, args.get(i));
+      try (ResultSet r = s.executeQuery()) {
+        if (!r.next() || r.next()) throw new Problem("unsupported", "routine is absent, inaccessible or overloaded; select a unique direct routine");
+      }
+    } finally { operation.statement = null; }
+  }
+  static JsonObject call(JsonObject body, Operation operation) throws Exception {
+    noCursor();
+    if (!product.equals("Oracle")) throw new Problem("unsupported", "callable OUT support is Oracle-only");
+    JsonObject request = body.getAsJsonObject("request");
+    List<String> names = new ArrayList<>(), quoted = new ArrayList<>();
+    for (JsonElement n : request.getAsJsonArray("name")) { names.add(n.getAsString()); quoted.add(quoteIdentifier(n.getAsString())); }
+    if (names.isEmpty() || names.size() > 3) throw new Problem("invalid_argument", "expected 1..3 routine identifiers");
+    JsonArray parameters = request.getAsJsonArray("parameters");
+    boolean hasReturn = request.get("has_return").getAsBoolean();
+    if (parameters.size() > 64 || (hasReturn && parameters.isEmpty())) throw new Problem("invalid_argument", "invalid call parameter count");
+    int cursorCount = 0;
+    for (int i = 0; i < parameters.size(); i++) {
+      JsonObject p = parameters.get(i).getAsJsonObject();
+      if (integer(p,"index",1,64) != i+1) throw new Problem("invalid_argument", "call indices must be contiguous");
+      String mode = string(p,"direction");
+      if (!Set.of("in","out","in_out").contains(mode) || (hasReturn && i == 0 && !mode.equals("out"))) throw new Problem("invalid_argument", "invalid call direction");
+      if (p.get("sql_type").getAsInt() == Types.REF_CURSOR) {
+        if (!mode.equals("out") || ++cursorCount > 16) throw new Problem("unsupported", "only up to 16 OUT cursors are supported");
+      }
+    }
+    ScheduledFuture<?> timer = deadline(operation, number(body,"query_timeout_ms",0,Integer.MAX_VALUE));
+    try {
+      verifyRoutine(names, operation);
+      if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "call interrupted before execution");
+      String sql = "{" + (hasReturn ? "? = " : "") + "call " + String.join(".",quoted) + "(" + String.join(",", Collections.nCopies(parameters.size()-(hasReturn?1:0),"?")) + ")}";
+      boolean fallback = false;
+      // Retry only the OUT registration preparation, never execute or retrieval.
+      while (true) {
+        callable = connection.prepareCall(sql);
+        operation.statement = callable;
+        try {
+          for (JsonElement e : parameters) {
+            JsonObject p = e.getAsJsonObject(); int index=p.get("index").getAsInt(), type=p.get("sql_type").getAsInt();
+            String mode=string(p,"direction");
+            if (!mode.equals("in")) callable.registerOutParameter(index, fallback && type==Types.REF_CURSOR ? -10 : type);
+            if (!mode.equals("out")) bind(callable,p);
+          }
+          break;
+        } catch (SQLFeatureNotSupportedException unsupported) {
+          callable.close(); callable = null;
+          if (fallback || cursorCount==0) throw unsupported;
+          fallback = true;
+        }
+      }
+      callable.setFetchSize(integer(body,"fetch_size",1,10000));
+      callable.setQueryTimeout(0);
+      if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "call interrupted before execution");
+      if (!connection.getAutoCommit()) { tx="unknown"; operation.implicitCommitPossible=true; }
+      if (callable.execute() || updateCount(callable)!=-1)
+        throw new Problem("multiple_results_unsupported", "implicit call results are outside the explicit OUT contract; side effects may have occurred", false);
+      callId=Long.toString(nextResult++);
+      JsonArray outputs=new JsonArray();
+      for (JsonElement e:parameters) {
+        JsonObject p=e.getAsJsonObject(); if (string(p,"direction").equals("in")) continue;
+        int index=p.get("index").getAsInt(), type=p.get("sql_type").getAsInt();
+        JsonObject output=object("index",index);
+        if (type==Types.REF_CURSOR) {
+          Object value=callable.getObject(index);
+          if (value==null) output.addProperty("kind","null_cursor");
+          else if (value instanceof ResultSet rows) {
+            Cursor c=new Cursor(rows,callable,body); c.checkMore=false; c.fromCall=true;
+            callCursors.put(c.id,c); output.addProperty("kind","cursor"); output.addProperty("result_id",c.id); output.add("columns",c.columns);
+          } else throw new Problem("unsupported","OUT cursor is not a ResultSet");
+        } else { output.addProperty("kind","scalar"); output.add("value",outValue(callable,index,type,integer(body,"max_cell_bytes",1,maxFrame))); }
+        outputs.add(output);
+        if (GSON.toJson(outputs).getBytes(StandardCharsets.UTF_8).length > integer(body,"max_page_bytes",1,maxFrame-4096))
+          throw new Problem("value_too_large","OUT metadata and scalar values exceed response budget");
+      }
+      return object("call_id",callId,"outputs",outputs);
+    } finally { if (timer!=null) timer.cancel(false); }
+  }
+  static JsonObject outValue(CallableStatement s,int index,int type,int max) throws Exception {
+    Object value=s.getObject(index);
+    if (value==null) return object("type","null");
+    String tag; Object scalar;
+    switch(type) {
+      case Types.NUMERIC,Types.DECIMAL -> {tag="decimal";scalar=s.getBigDecimal(index).toPlainString();}
+      case Types.BIGINT -> {tag="i64";scalar=Long.toString(s.getLong(index));}
+      case Types.INTEGER,Types.SMALLINT,Types.TINYINT -> {tag="i32";scalar=s.getInt(index);}
+      case Types.BOOLEAN,Types.BIT -> {tag="bool";scalar=s.getBoolean(index);}
+      case Types.VARCHAR,Types.NVARCHAR,Types.CHAR,Types.NCHAR -> {tag="text";scalar=s.getString(index);}
+      case Types.VARBINARY,Types.BINARY -> {tag="bytes";byte[] bytes=s.getBytes(index);if(bytes.length>max)throw new Problem("value_too_large","OUT value exceeds cell budget");scalar=Base64.getEncoder().encodeToString(bytes);}
+      default -> throw new Problem("unsupported","unsupported scalar OUT JDBC type");
+    }
+    if (scalar instanceof String text && text.getBytes(StandardCharsets.UTF_8).length>max)
+      throw new Problem("value_too_large","OUT value exceeds cell budget");
+    return object("type",tag,"value",scalar);
+  }
+
+  static JsonObject worksheetCapabilities() throws Exception {
+    noCursor();
+    String savepoints = "unknown";
+    try {
+      savepoints = connection.getMetaData().supportsSavepoints() ? "supported" : "unsupported";
+    } catch (SQLFeatureNotSupportedException ignored) { }
+    return object("savepoints", savepoints, "callable_ref_cursors", product.equals("Oracle") ? "supported" : "unsupported");
+  }
+
+  static void releaseApplySavepoint(Savepoint savepoint) throws SQLException {
+    // ojdbc17 on actual 19c/26ai rejects releaseSavepoint (ORA-17023). Oracle's
+    // named savepoint is reused per session: resetting the same name moves the mark,
+    // bounding retained savepoints to one until explicit commit/rollback clears it.
+    if (!product.equals("Oracle")) connection.releaseSavepoint(savepoint);
+  }
+
+  static JsonObject apply(JsonObject body, Operation operation) throws Exception {
+    noCursor();
+    if (!(tx.equals("manual_idle") || tx.equals("manual_active")) || connection.getAutoCommit())
+      throw new Problem("invalid_argument", "Apply requires a healthy manual transaction");
+    if (!connection.getMetaData().supportsSavepoints())
+      throw new Problem("unsupported", "Apply requires JDBC savepoints");
+    JsonArray updates = body.getAsJsonArray("updates");
+    if (updates.isEmpty() || updates.size() > 1000)
+      throw new Problem("invalid_argument", "Apply requires 1..1000 updates");
+    String previous = tx;
+    Savepoint savepoint = product.equals("Oracle")
+        ? connection.setSavepoint(APPLY_SAVEPOINT) : connection.setSavepoint();
+    ScheduledFuture<?> timer = deadline(operation, number(body, "query_timeout_ms", 0, Integer.MAX_VALUE));
+    boolean rolledBack = false;
+    boolean rollbackAttempted = false;
+    try {
+      for (int i = 0; i < updates.size(); i++) {
+        JsonObject update = updates.get(i).getAsJsonObject();
+        try (PreparedStatement statement = connection.prepareStatement(string(update, "sql"))) {
+          operation.statement = statement;
+          if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
+          for (JsonElement parameter : update.getAsJsonArray("parameters")) bind(statement, parameter.getAsJsonObject());
+          tx = "manual_active";
+          if (statement.execute()) throw new Problem("unsupported", "Apply returned a result set");
+          long count = updateCount(statement);
+          if (statement.getMoreResults() || updateCount(statement) != -1)
+            throw new Problem("multiple_results_unsupported", "Apply returned additional results", false);
+          if (count != 1) {
+            rollbackAttempted = true;
+            connection.rollback(savepoint);
+            rolledBack = true;
+            tx = previous;
+            releaseApplySavepoint(savepoint);
+            return object("kind", "conflict", "index", i, "affected", count < 0 ? null : count);
+          }
+        } finally { operation.statement = null; }
+      }
+      if (operation.cancelled || operation.timedOut) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
+      releaseApplySavepoint(savepoint);
+      return object("kind", "applied", "rows", updates.size());
+    } catch (Exception error) {
+      try {
+        if (rollbackAttempted && !rolledBack) throw new SQLException("savepoint rollback failed");
+        if (!rollbackAttempted) connection.rollback(savepoint);
+        if (connection.getAutoCommit()) throw new SQLException("manual transaction mode lost");
+        tx = previous;
+        operation.recovered = true;
+      } catch (Exception rollbackError) {
+        tx = "unknown";
+        operation.cleanupUncertain = true;
+        error.addSuppressed(rollbackError);
+      }
+      // Savepoint release failure does not undo a confirmed rollback. Preserve original error.
+      if (operation.recovered && !rolledBack) {
+        try { releaseApplySavepoint(savepoint); } catch (Exception ignored) { }
+      }
+      throw error;
+    } finally {
+      if (timer != null) timer.cancel(false);
+    }
   }
 
   static JsonObject execute(JsonObject body, Operation operation) throws Exception {
@@ -585,7 +838,7 @@ public final class JdbcWorker {
               "multiple JDBC results are unsupported; side effects may have occurred",
               false);
       }
-      closeCursor();
+      if (c.fromCall) closeCallCursor(c); else closeCursor();
     }
     return response;
   }
@@ -809,7 +1062,7 @@ public final class JdbcWorker {
   }
 
   static void noCursor() throws Problem {
-    if (cursor != null) throw new Problem("busy", "close the active result first");
+    if (cursor != null || callable != null) throw new Problem("busy", "close the active result or call first");
   }
 
   static void requireCursor(String id) throws Problem {
@@ -833,6 +1086,7 @@ public final class JdbcWorker {
     SQLException failure = null;
     try {
       closeCursor();
+      closeCall();
     } catch (Exception error) {
       failure = cleanupFailure(error);
     }
@@ -865,6 +1119,9 @@ public final class JdbcWorker {
   }
 
   static void cleanupAfterFailure(String op, Throwable error) {
+    if (op.startsWith("call")) {
+      try { closeCall(); } catch (Exception ignored) { tx = "unknown"; broken = true; }
+    }
     if (op.equals("execute") || op.equals("fetch") || op.equals("metadata")) {
       try {
         closeCursor();
@@ -904,6 +1161,18 @@ public final class JdbcWorker {
     } catch (Exception e) {
       Runtime.getRuntime().halt(3);
     }
+  }
+
+  static boolean oracleCancellation(SQLException error) {
+    // Preserve the outer SQLState/code, but recognize a documented recursive SQL
+    // envelope only when it contains the specific cancelled-operation error.
+    SQLException current = error;
+    for (int i=0; current!=null && i<16; i++, current=current.getNextException()) {
+      if (current.getErrorCode()==1013) return true;
+      if (current.getErrorCode()==604 && current.getMessage()!=null
+          && current.getMessage().contains("ORA-01013:")) return true;
+    }
+    return false;
   }
 
   static void failure(String id, Throwable error) {
@@ -953,7 +1222,7 @@ public final class JdbcWorker {
         if (operation.timedOut) kind = "timeout";
         else if (operation.cancelled && product.equals("SQLite") && vendor != null && vendor == 9)
           kind = "cancelled";
-        else if (operation.cancelled && product.equals("Oracle") && vendor != null && vendor == 1013)
+        else if (operation.cancelled && product.equals("Oracle") && oracleCancellation((SQLException) error))
           kind = "cancelled";
       }
       if (operation != null && (operation.implicitCommitPossible || operation.cleanupUncertain))

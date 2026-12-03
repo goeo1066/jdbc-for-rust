@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
+from maven_download import download_dependency
 
 sys.dont_write_bytecode = True
 from package_runtime import MODULES, clean_java_env
@@ -55,7 +55,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="jdbc-oracle-") as directory:
         client_java = build_client_runtime(env["JAVA_HOME"], directory)
         jar = Path(directory, "ojdbc17.jar")
-        urllib.request.urlretrieve(DRIVER, jar)
+        jar.write_bytes(download_dependency(DRIVER))
         if hashlib.sha256(jar.read_bytes()).hexdigest() != DIGEST:
             raise ValueError("Oracle driver checksum mismatch")
         subprocess.run(["docker", "pull", IMAGE], check=True, timeout=600)
@@ -82,6 +82,7 @@ begin
   return 1;
 end;
 /
+{(ROOT / "tests/fixtures/oracle_calls.sql").read_text()}
 select banner_full from v$version;
 exit
 """

@@ -191,3 +191,172 @@ fn explicit_close_reports_rollback_failure_and_still_closes_driver() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "close-attempted");
     std::fs::remove_file(marker).unwrap();
 }
+
+fn worksheet_fixture(mode: &str, transaction: TransactionMode) -> Result<Session> {
+    Session::connect_with_mode(
+        RuntimeConfig {
+            java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+            worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+            ..RuntimeConfig::default()
+        },
+        DriverConfig {
+            jars: vec![env::var("JDBC_TEST_FIXTURE_JAR").unwrap().into()],
+            class_name: "WorksheetDriver".into(),
+        },
+        ConnectOptions {
+            url: format!("jdbc:worksheet:{mode}"),
+            properties: BTreeMap::new(),
+            connect_timeout: Duration::from_secs(5),
+        },
+        transaction,
+    )
+}
+#[test]
+#[ignore = "requires built Java fixture JAR"]
+fn worksheet_unknown_counts_and_failed_recovery_are_never_success() {
+    for (mode, count) in [("unknown", None), ("many", Some(2))] {
+        let mut s = worksheet_fixture(mode, TransactionMode::Manual).unwrap();
+        let result = s
+            .apply_updates(
+                &[TypedUpdate {
+                    sql: "UPDATE t SET v=1 WHERE id=1".into(),
+                    parameters: vec![],
+                }],
+                ExecuteOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            ApplyOutcome::Conflict {
+                index: 0,
+                affected: count
+            }
+        );
+        assert_eq!(s.state().transaction, TransactionState::ManualIdle);
+    }
+    let mut s = worksheet_fixture("rollbackfail", TransactionMode::Manual).unwrap();
+    let error = s
+        .apply_updates(
+            &[TypedUpdate {
+                sql: "UPDATE t SET v=1 WHERE id=1".into(),
+                parameters: vec![],
+            }],
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(s.state().transaction, TransactionState::Unknown);
+    assert!(!error.outcome_known);
+    assert_eq!(error.vendor_code, Some(31));
+    let mut s = worksheet_fixture("releasefail", TransactionMode::Manual).unwrap();
+    assert!(
+        s.apply_updates(
+            &[TypedUpdate {
+                sql: "UPDATE t SET v=1 WHERE id=1".into(),
+                parameters: vec![]
+            }],
+            ExecuteOptions::default()
+        )
+        .is_err()
+    );
+    assert_eq!(s.state().transaction, TransactionState::ManualIdle);
+    assert!(worksheet_fixture("ignoremode", TransactionMode::Manual).is_err());
+    assert!(worksheet_fixture("unknown", TransactionMode::ManualWhenSupported).is_err());
+}
+
+#[test]
+#[ignore = "requires built Java fixture JAR"]
+fn callable_producer_survives_sibling_close_and_registration_fallback_never_executes_twice() {
+    for suffix in ["standard", "fallback", "closefail", "cancelwrapped"] {
+        let mut s = Session::connect(
+            RuntimeConfig {
+                java_path: env::var("JDBC_TEST_JAVA").unwrap().into(),
+                worker_jar: env::var("JDBC_TEST_WORKER").unwrap().into(),
+                ..RuntimeConfig::default()
+            },
+            DriverConfig {
+                jars: vec![env::var("JDBC_TEST_FIXTURE_JAR").unwrap().into()],
+                class_name: "CallableDriver".into(),
+            },
+            ConnectOptions {
+                url: format!("jdbc:oracle:thin:@//localhost:1521/{suffix}"),
+                properties: BTreeMap::new(),
+                connect_timeout: Duration::from_secs(5),
+            },
+        )
+        .unwrap();
+        let request = CallRequest {
+            name: vec!["FIXTURE".into(), "READ_ROWS".into()],
+            has_return: false,
+            parameters: (1..=3)
+                .map(|index| CallParameter {
+                    index,
+                    direction: ParameterMode::Out,
+                    value: None,
+                    sql_type: if index == 3 { 2 } else { 2012 },
+                    scale_or_length: 0,
+                    type_name: None,
+                })
+                .collect(),
+        };
+        if suffix == "cancelwrapped" {
+            let handle = s.cancellation_handle();
+            let controller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                handle.cancel().unwrap();
+            });
+            let error = s.call(&request, ExecuteOptions::default()).unwrap_err();
+            controller.join().unwrap();
+            assert_eq!(error.kind, ErrorKind::Cancelled);
+            assert_eq!(error.vendor_code, Some(604));
+            assert_eq!(error.sql_state.as_deref(), Some("60000"));
+            continue;
+        }
+        let call = s
+            .call(
+                &request,
+                ExecuteOptions {
+                    page_rows: 1,
+                    ..ExecuteOptions::default()
+                },
+            )
+            .unwrap();
+        let CallValue::Cursor { result_id: a, .. } = call.outputs[0].value else {
+            panic!("cursor")
+        };
+        let CallValue::Cursor { result_id: b, .. } = call.outputs[1].value else {
+            panic!("cursor")
+        };
+        assert!(matches!(&call.outputs[2].value,CallValue::Scalar(Value::Decimal(v))if v=="1"));
+        assert!(s.fetch_call(a, 1).unwrap().has_more);
+        if suffix == "closefail" {
+            let error = s.close_call_cursor(a).unwrap_err();
+            assert_eq!(error.vendor_code, Some(80));
+            let next = s.call(&request, ExecuteOptions::default()).unwrap();
+            s.close_call(next.call_id).unwrap();
+            continue;
+        }
+        s.close_call_cursor(a).unwrap();
+        for n in 1..=3 {
+            let page = s.fetch_call(b, 1).unwrap();
+            assert_eq!(page.rows[0][0], Value::Int32(n));
+            assert_eq!(page.has_more, n < 3);
+        }
+        s.close_call(call.call_id).unwrap();
+        let call = s.call(&request, ExecuteOptions::default()).unwrap();
+        assert!(matches!(&call.outputs[2].value,CallValue::Scalar(Value::Decimal(v))if v=="2"));
+        s.close_call(call.call_id).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires built Java fixture JAR"]
+fn generic_driver_bootstrap_probes_without_claiming_vendor_certification() {
+    for (mode, state) in [
+        ("manualsupported", TransactionState::ManualIdle),
+        ("autosupported", TransactionState::AutoCommit),
+    ] {
+        let s = worksheet_fixture(mode, TransactionMode::ManualWhenSupported).unwrap();
+        assert_eq!(s.state().transaction, state);
+        assert_eq!(s.capabilities().transactions, Support::Unknown);
+    }
+}

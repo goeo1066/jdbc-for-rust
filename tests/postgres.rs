@@ -431,3 +431,130 @@ fn streaming_capability_tracks_explicit_manual_mode() {
     assert_eq!(s.capabilities().streaming, Support::Unknown);
     s.close(ClosePolicy::RollbackPending).unwrap();
 }
+
+#[test]
+#[ignore = "requires real PostgreSQL JDBC test database"]
+fn worksheet_bootstrap_and_apply_rollback_preserve_pending_work() {
+    let name = format!(
+        "jdbc_apply_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut observer = session();
+    update(
+        &mut observer,
+        &format!("CREATE TABLE {name}(a int,b int,v numeric,w text,PRIMARY KEY(a,b),CHECK(v>=0))"),
+    );
+    update(
+        &mut observer,
+        &format!("INSERT INTO {name} VALUES(1,2,10,NULL),(2,3,20,'base')"),
+    );
+    let (r, d, c) = config();
+    let mut writer =
+        Session::connect_with_mode(r, d, c, TransactionMode::ManualWhenSupported).unwrap();
+    assert_eq!(writer.state().transaction, TransactionState::ManualIdle);
+    assert_eq!(
+        writer.worksheet_capabilities().unwrap().savepoints,
+        Support::Supported
+    );
+    update(
+        &mut writer,
+        &format!("INSERT INTO {name} VALUES(9,9,99,'prior')"),
+    );
+    let item = |old: &str, new: &str| TypedUpdate {
+        sql: format!("UPDATE {name} SET v=? WHERE a=? AND b=? AND v=? AND w IS NULL"),
+        parameters: vec![
+            Parameter {
+                index: 1,
+                value: Value::Decimal(new.into()),
+                sql_type: 2,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 2,
+                value: Value::Int32(1),
+                sql_type: 4,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 3,
+                value: Value::Int32(2),
+                sql_type: 4,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 4,
+                value: Value::Decimal(old.into()),
+                sql_type: 2,
+                scale_or_length: 0,
+                type_name: None,
+            },
+        ],
+    };
+    assert_eq!(
+        writer
+            .apply_updates(
+                &[item("10", "11"), item("missing", "12")],
+                ExecuteOptions::default()
+            )
+            .unwrap_err()
+            .kind,
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        rows(&mut writer, &format!("SELECT v FROM {name} WHERE a=1"))[0][0],
+        Value::Decimal("10".into())
+    );
+    assert_eq!(
+        writer
+            .apply_updates(
+                &[item("10", "11"), item("10", "12")],
+                ExecuteOptions::default()
+            )
+            .unwrap(),
+        ApplyOutcome::Conflict {
+            index: 1,
+            affected: Some(0)
+        }
+    );
+    let error = writer
+        .apply_updates(
+            &[item("10", "11"), item("11", "-1")],
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.sql_state.as_deref(), Some("23514"));
+    assert_eq!(writer.state().transaction, TransactionState::ManualActive);
+    assert_eq!(
+        rows(&mut writer, &format!("SELECT v FROM {name} WHERE a=1"))[0][0],
+        Value::Decimal("10".into())
+    );
+    assert_eq!(
+        rows(&mut writer, &format!("SELECT v FROM {name} WHERE a=9")).len(),
+        1
+    );
+    assert!(rows(&mut observer, &format!("SELECT v FROM {name} WHERE a=9")).is_empty());
+    assert_eq!(
+        writer
+            .apply_updates(&[item("10", "9007199254740993")], ExecuteOptions::default())
+            .unwrap(),
+        ApplyOutcome::Applied { rows: 1 }
+    );
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT v FROM {name} WHERE a=1"))[0][0],
+        Value::Decimal("10".into())
+    );
+    writer.commit().unwrap();
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT v FROM {name} WHERE a=1"))[0][0],
+        Value::Decimal("9007199254740993".into())
+    );
+    writer.close(ClosePolicy::RollbackPending).unwrap();
+    update(&mut observer, &format!("DROP TABLE {name}"));
+}

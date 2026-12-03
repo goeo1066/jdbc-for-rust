@@ -626,3 +626,344 @@ fn oracle_cpu_cancellation_control() {
     }
     let _ = s.close(ClosePolicy::RollbackPending);
 }
+
+fn call_parameter(
+    index: u32,
+    direction: ParameterMode,
+    sql_type: i32,
+    value: Option<Value>,
+) -> CallParameter {
+    CallParameter {
+        index,
+        direction,
+        sql_type,
+        value,
+        scale_or_length: 0,
+        type_name: None,
+    }
+}
+fn call_name(name: &str) -> Vec<String> {
+    vec!["JDBC_TEST_CALLS".into(), name.into()]
+}
+fn call_count(session: &mut Session) -> Value {
+    let result = session
+        .call(
+            &CallRequest {
+                name: call_name("EXECUTIONS"),
+                has_return: true,
+                parameters: vec![call_parameter(1, ParameterMode::Out, 2, None)],
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap();
+    let CallValue::Scalar(value) = result.outputs[0].value.clone() else {
+        panic!("scalar return")
+    };
+    session.close_call(result.call_id).unwrap();
+    value
+}
+#[test]
+#[ignore = "requires isolated Oracle fixture with JDBC_TEST_CALLS package"]
+fn oracle_explicit_out_function_multiple_cursor_lifetimes_and_no_replay() {
+    let mut session = connect();
+    assert_eq!(call_count(&mut session), Value::Decimal("0".into()));
+    let result = session
+        .call(
+            &CallRequest {
+                name: call_name("OPEN_RESULTS"),
+                has_return: false,
+                parameters: vec![
+                    call_parameter(1, ParameterMode::In, 2, Some(Value::Decimal("3".into()))),
+                    call_parameter(2, ParameterMode::Out, 2012, None),
+                    call_parameter(3, ParameterMode::Out, 2012, None),
+                    call_parameter(4, ParameterMode::Out, 2012, None),
+                    call_parameter(5, ParameterMode::Out, 2012, None),
+                    call_parameter(6, ParameterMode::Out, 12, None),
+                    call_parameter(7, ParameterMode::Out, 2, None),
+                ],
+            },
+            ExecuteOptions {
+                page_rows: 1,
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.outputs.len(), 6);
+    let cursor = |index: usize| match &result.outputs[index].value {
+        CallValue::Cursor { result_id, .. } => *result_id,
+        _ => panic!("cursor"),
+    };
+    let a = cursor(0);
+    let b = cursor(1);
+    let empty = cursor(3);
+    assert!(matches!(result.outputs[2].value, CallValue::NullCursor));
+    assert!(matches!(&result.outputs[4].value,CallValue::Scalar(Value::Text(t)) if t=="한글"));
+    assert!(
+        matches!(&result.outputs[5].value,CallValue::Scalar(Value::Decimal(t)) if t=="9007199254740993")
+    );
+    assert!(session.fetch_call(a, 1).unwrap().has_more);
+    session.close_call_cursor(a).unwrap();
+    assert!(session.fetch_call(a, 1).is_err());
+    let page = session.fetch_call(b, 1).unwrap();
+    assert_eq!(
+        page.rows[0],
+        vec![Value::Text("한글;cursor".into()), Value::Null]
+    );
+    assert!(!page.has_more);
+    let page = session.fetch_call(empty, 1).unwrap();
+    assert!(page.rows.is_empty());
+    assert!(!page.has_more);
+    assert_eq!(
+        session
+            .execute("SELECT 1 FROM dual", &[], ExecuteOptions::default())
+            .unwrap_err()
+            .kind,
+        ErrorKind::Busy
+    );
+    session.close_call(result.call_id).unwrap();
+    assert!(session.close_call(result.call_id).is_err());
+    assert_eq!(call_count(&mut session), Value::Decimal("1".into()));
+    let ambiguous = session
+        .call(
+            &CallRequest {
+                name: call_name("OVERLOADED"),
+                has_return: false,
+                parameters: vec![call_parameter(
+                    1,
+                    ParameterMode::In,
+                    2,
+                    Some(Value::Decimal("1".into())),
+                )],
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(ambiguous.kind, ErrorKind::Unsupported);
+    assert_eq!(call_count(&mut session), Value::Decimal("1".into()));
+    for _ in 0..100 {
+        let result = session
+            .call(
+                &CallRequest {
+                    name: call_name("OPEN_RETURN"),
+                    has_return: true,
+                    parameters: vec![
+                        call_parameter(1, ParameterMode::Out, 2012, None),
+                        call_parameter(2, ParameterMode::In, 2, Some(Value::Decimal("3".into()))),
+                    ],
+                },
+                ExecuteOptions {
+                    page_rows: 1,
+                    ..ExecuteOptions::default()
+                },
+            )
+            .unwrap();
+        let CallValue::Cursor { result_id, .. } = result.outputs[0].value else {
+            panic!("return cursor")
+        };
+        let mut count = 0;
+        loop {
+            let page = session.fetch_call(result_id, 1).unwrap();
+            count += page.rows.len();
+            if !page.has_more {
+                break;
+            }
+        }
+        assert_eq!(count, 3);
+        session.close_call(result.call_id).unwrap();
+    }
+    assert_eq!(call_count(&mut session), Value::Decimal("101".into()));
+    session.set_auto_commit(false).unwrap();
+    let result = session
+        .call(
+            &CallRequest {
+                name: call_name("EXECUTIONS"),
+                has_return: true,
+                parameters: vec![call_parameter(1, ParameterMode::Out, 2, None)],
+            },
+            ExecuteOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(session.state().transaction, TransactionState::Unknown);
+    session.close_call(result.call_id).unwrap();
+    session.rollback().unwrap();
+    session.close(ClosePolicy::RollbackPending).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated Oracle fixture"]
+fn oracle_atomic_apply_preserves_prior_dml_and_exact_original_predicates() {
+    let table = format!(
+        "JDBC_A_{:x}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut writer = connect();
+    let mut observer = connect();
+    update(
+        &mut writer,
+        &format!(
+            "CREATE TABLE {table}(a NUMBER,b NUMBER,v NUMBER,w VARCHAR2(100),PRIMARY KEY(a,b),CHECK(v>=0))"
+        ),
+    );
+    update(
+        &mut writer,
+        &format!("INSERT INTO {table} VALUES(1,2,10,NULL)"),
+    );
+    writer.set_auto_commit(false).unwrap();
+    update(
+        &mut writer,
+        &format!("INSERT INTO {table} VALUES(9,9,99,'prior')"),
+    );
+    let item = |old: &str, new: &str| TypedUpdate {
+        sql: format!("UPDATE {table} SET v=? WHERE a=? AND b=? AND v=? AND w IS NULL"),
+        parameters: vec![
+            Parameter {
+                index: 1,
+                value: Value::Decimal(new.into()),
+                sql_type: 2,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 2,
+                value: Value::Int32(1),
+                sql_type: 4,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 3,
+                value: Value::Int32(2),
+                sql_type: 4,
+                scale_or_length: 0,
+                type_name: None,
+            },
+            Parameter {
+                index: 4,
+                value: Value::Decimal(old.into()),
+                sql_type: 2,
+                scale_or_length: 0,
+                type_name: None,
+            },
+        ],
+    };
+    assert_eq!(
+        writer.worksheet_capabilities().unwrap().savepoints,
+        Support::Supported
+    );
+    assert_eq!(
+        writer
+            .apply_updates(
+                &[item("10", "11"), item("10", "12")],
+                ExecuteOptions::default()
+            )
+            .unwrap(),
+        ApplyOutcome::Conflict {
+            index: 1,
+            affected: Some(0)
+        }
+    );
+    let error = writer
+        .apply_updates(
+            &[item("10", "11"), item("11", "-1")],
+            ExecuteOptions::default(),
+        )
+        .unwrap_err();
+    assert!(error.vendor_code.is_some());
+    assert_eq!(writer.state().transaction, TransactionState::ManualActive);
+    assert_eq!(
+        rows(&mut writer, &format!("SELECT v FROM {table} WHERE a=1"))[0][0],
+        Value::Decimal("10".into())
+    );
+    assert_eq!(
+        rows(&mut writer, &format!("SELECT v FROM {table} WHERE a=9")).len(),
+        1
+    );
+    assert!(rows(&mut observer, &format!("SELECT v FROM {table} WHERE a=9")).is_empty());
+    assert_eq!(
+        writer
+            .apply_updates(&[item("10", "9007199254740993")], ExecuteOptions::default())
+            .unwrap(),
+        ApplyOutcome::Applied { rows: 1 }
+    );
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT v FROM {table} WHERE a=1"))[0][0],
+        Value::Decimal("10".into())
+    );
+    writer.commit().unwrap();
+    assert_eq!(
+        rows(&mut observer, &format!("SELECT v FROM {table} WHERE a=1"))[0][0],
+        Value::Decimal("9007199254740993".into())
+    );
+    writer.close(ClosePolicy::RollbackPending).unwrap();
+    update(&mut observer, &format!("DROP TABLE {table}"));
+}
+
+#[test]
+#[ignore = "requires isolated Oracle fixture"]
+fn oracle_callable_deadline_and_force_close_never_replay() {
+    let request = CallRequest {
+        name: vec!["JDBC_TEST_SLEEP".into()],
+        has_return: true,
+        parameters: vec![
+            call_parameter(1, ParameterMode::Out, 2, None),
+            call_parameter(2, ParameterMode::In, 2, Some(Value::Decimal("10".into()))),
+        ],
+    };
+    let mut s = connect();
+    let started = std::time::Instant::now();
+    let error = s
+        .call(
+            &request,
+            ExecuteOptions {
+                query_timeout: Duration::from_millis(50),
+                ..ExecuteOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(started.elapsed() < Duration::from_secs(6));
+    if s.state().connection == ConnectionState::Ready {
+        // Cold Oracle metadata may wrap the cancellation as recursive SQL ORA-00604.
+        // Preserve the actual driver code; the independent deadline establishes Timeout.
+        eprintln!(
+            "callable deadline: kind={:?} SQLState={:?} vendor={:?}",
+            error.kind, error.sql_state, error.vendor_code
+        );
+        if error.vendor_code.is_none() {
+            assert!(error.sql_state.is_none());
+            assert!(error.outcome_known);
+            assert_eq!(error.message, "call interrupted before execution");
+        } else {
+            assert!(matches!(error.vendor_code, Some(1013 | 604)));
+            assert!(error.sql_state.is_some());
+        }
+        assert_eq!(rows(&mut s, "SELECT 1 FROM dual").len(), 1);
+    } else {
+        assert_eq!(s.state().connection, ConnectionState::Broken);
+        assert_eq!(s.state().transaction, TransactionState::Unknown);
+        assert!(!error.outcome_known);
+    }
+    let mut s = connect();
+    s.set_auto_commit(false).unwrap();
+    let cancel = s.cancellation_handle();
+    let controller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = cancel.cancel();
+        std::thread::sleep(Duration::from_millis(300));
+        cancel.force_close().unwrap();
+    });
+    let error = s.call(&request, ExecuteOptions::default()).unwrap_err();
+    controller.join().unwrap();
+    eprintln!("callable cancel/force: {:?}", error);
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Cancelled | ErrorKind::WorkerExited | ErrorKind::Closed
+    ));
+    assert_eq!(s.state().connection, ConnectionState::Broken);
+    assert_eq!(s.state().transaction, TransactionState::Unknown);
+    let mut fresh = connect();
+    assert_eq!(rows(&mut fresh, "SELECT 1 FROM dual").len(), 1);
+}

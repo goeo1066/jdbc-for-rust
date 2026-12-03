@@ -64,3 +64,9 @@ The orchestration final clean-check initially flagged only Python-generated
 `scripts/__pycache__`. All database subprocesses had already exited0. Generated
 bytecode was removed and the final clean checkout/source/artifact checks passed;
 no production or test source was changed or rerun under a different revision.
+
+## Worksheet additions
+
+The later [worksheet matrix](WORKSHEET-VALIDATION.md) reran10.23,18.7 and19.0
+with bootstrap/savepoint Apply tests at frozen source `aa2287d`. Historical rows
+above retain their original seven-test scope; they do not certify new Apply on11–17.
