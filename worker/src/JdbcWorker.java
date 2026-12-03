@@ -48,6 +48,7 @@ public final class JdbcWorker {
     volatile boolean timedOut;
     volatile boolean implicitCommitPossible;
     volatile boolean cleanupUncertain;
+    boolean recovered;
 
     Operation(String id) {
       this.id = id;
@@ -142,7 +143,7 @@ public final class JdbcWorker {
                 finish(operation);
                 success(id, result);
               } catch (Throwable error) {
-                cleanupAfterFailure(op, error);
+                if (!operation.recovered) cleanupAfterFailure(op, error);
                 finish(operation);
                 failure(id, error, operation);
               }
@@ -172,6 +173,8 @@ public final class JdbcWorker {
       throw new Problem("invalid_argument", "rollback the failed transaction before continuing");
     return switch (op) {
       case "execute" -> execute(body, operation);
+      case "worksheet_capabilities" -> worksheetCapabilities();
+      case "apply" -> apply(body, operation);
       case "fetch" -> {
         requireCursor(string(body, "result_id"));
         operation.statement = cursor.statement;
@@ -191,7 +194,10 @@ public final class JdbcWorker {
       case "set_auto_commit" -> {
         noCursor();
         boolean enabled = body.get("enabled").getAsBoolean();
-        if (enabled == connection.getAutoCommit()) yield object();
+        if (enabled == connection.getAutoCommit()) {
+          if (!tx.equals("unknown")) yield object();
+          throw new Problem("unsupported", "transaction state is unknown");
+        }
         if (enabled && !connection.getAutoCommit() && !tx.equals("manual_idle"))
           throw new Problem("invalid_argument", "commit or rollback before enabling auto-commit");
         connection.setAutoCommit(enabled);
@@ -273,7 +279,8 @@ public final class JdbcWorker {
       autoCommit = connection.getAutoCommit();
       if (!autoCommit) {
         connection.setAutoCommit(true);
-        autoCommit = true;
+        autoCommit = connection.getAutoCommit();
+        if (!autoCommit) throw new SQLException("driver did not confirm auto-commit");
       }
       tx = "auto_commit";
     } catch (SQLFeatureNotSupportedException unsupported) {
@@ -367,6 +374,73 @@ public final class JdbcWorker {
         driverVersion,
         "database_version",
         databaseVersion);
+  }
+
+  static JsonObject worksheetCapabilities() throws Exception {
+    noCursor();
+    String savepoints = "unknown";
+    try {
+      savepoints = connection.getMetaData().supportsSavepoints() ? "supported" : "unsupported";
+    } catch (SQLFeatureNotSupportedException ignored) { }
+    return object("savepoints", savepoints, "callable_ref_cursors", "unsupported");
+  }
+
+  static JsonObject apply(JsonObject body, Operation operation) throws Exception {
+    noCursor();
+    if (!(tx.equals("manual_idle") || tx.equals("manual_active")) || connection.getAutoCommit())
+      throw new Problem("invalid_argument", "Apply requires a healthy manual transaction");
+    if (!connection.getMetaData().supportsSavepoints())
+      throw new Problem("unsupported", "Apply requires JDBC savepoints");
+    JsonArray updates = body.getAsJsonArray("updates");
+    if (updates.isEmpty() || updates.size() > 1000)
+      throw new Problem("invalid_argument", "Apply requires 1..1000 updates");
+    String previous = tx;
+    Savepoint savepoint = connection.setSavepoint();
+    ScheduledFuture<?> timer = deadline(operation, number(body, "query_timeout_ms", 0, Integer.MAX_VALUE));
+    boolean rolledBack = false;
+    try {
+      for (int i = 0; i < updates.size(); i++) {
+        JsonObject update = updates.get(i).getAsJsonObject();
+        try (PreparedStatement statement = connection.prepareStatement(string(update, "sql"))) {
+          operation.statement = statement;
+          if (operation.cancelled) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
+          for (JsonElement parameter : update.getAsJsonArray("parameters")) bind(statement, parameter.getAsJsonObject());
+          tx = "manual_active";
+          if (statement.execute()) throw new Problem("unsupported", "Apply returned a result set");
+          long count = updateCount(statement);
+          if (statement.getMoreResults() || updateCount(statement) != -1)
+            throw new Problem("multiple_results_unsupported", "Apply returned additional results", false);
+          if (count != 1) {
+            connection.rollback(savepoint);
+            rolledBack = true;
+            tx = previous;
+            connection.releaseSavepoint(savepoint);
+            return object("kind", "conflict", "index", i, "affected", count < 0 ? null : count);
+          }
+        } finally { operation.statement = null; }
+      }
+      if (operation.cancelled) throw new Problem(operation.timedOut ? "timeout" : "cancelled", "Apply interrupted");
+      connection.releaseSavepoint(savepoint);
+      return object("kind", "applied", "rows", updates.size());
+    } catch (Exception error) {
+      try {
+        if (!rolledBack) connection.rollback(savepoint);
+        if (connection.getAutoCommit()) throw new SQLException("manual transaction mode lost");
+        tx = previous;
+        operation.recovered = true;
+      } catch (Exception rollbackError) {
+        tx = "unknown";
+        operation.cleanupUncertain = true;
+        error.addSuppressed(rollbackError);
+      }
+      // Savepoint release failure does not undo a confirmed rollback. Preserve original error.
+      if (operation.recovered && !rolledBack) {
+        try { connection.releaseSavepoint(savepoint); } catch (Exception ignored) { }
+      }
+      throw error;
+    } finally {
+      if (timer != null) timer.cancel(false);
+    }
   }
 
   static JsonObject execute(JsonObject body, Operation operation) throws Exception {

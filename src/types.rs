@@ -373,3 +373,90 @@ mod dialect_tests {
         );
     }
 }
+
+/// Initial mode verified before the first user statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionMode {
+    AutoCommit,
+    Manual,
+    ManualWhenSupported,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorksheetCapabilities {
+    pub savepoints: Support,
+    pub callable_ref_cursors: Support,
+}
+/// Exactly one UPDATE with contiguous, typed positional parameters.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TypedUpdate {
+    pub sql: String,
+    pub parameters: Vec<Parameter>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApplyOutcome {
+    Applied {
+        rows: u32,
+    },
+    /// Zero-based index. All updates in this Apply have been rolled back.
+    Conflict {
+        index: u32,
+        affected: Option<u64>,
+    },
+}
+
+impl Default for WorksheetCapabilities {
+    fn default() -> Self {
+        Self {
+            savepoints: Support::Unknown,
+            callable_ref_cursors: Support::Unknown,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallId {
+    pub(crate) generation: u64,
+    pub(crate) token: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParameterMode {
+    In,
+    Out,
+    InOut,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CallParameter {
+    pub index: u32,
+    pub direction: ParameterMode,
+    pub value: Option<Value>,
+    pub sql_type: i32,
+    pub scale_or_length: i32,
+    pub type_name: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CallRequest {
+    /// Unescaped case-sensitive identifier components, quoted individually by the worker.
+    pub name: Vec<String>,
+    pub parameters: Vec<CallParameter>,
+    pub has_return: bool,
+}
+#[derive(Clone, Debug)]
+pub enum CallValue {
+    Scalar(Value),
+    NullCursor,
+    Cursor {
+        result_id: ResultId,
+        columns: Vec<Column>,
+    },
+}
+#[derive(Clone, Debug)]
+pub struct CallOutput {
+    pub index: u32,
+    pub value: CallValue,
+}
+#[derive(Clone, Debug)]
+pub struct CallResult {
+    pub call_id: CallId,
+    pub outputs: Vec<CallOutput>,
+}

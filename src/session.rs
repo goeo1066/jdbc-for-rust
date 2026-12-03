@@ -164,7 +164,10 @@ impl Shared {
             return Err(self.failure(ErrorKind::Closed, "JDBC session is not connected", true));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let active = matches!(op, "execute" | "fetch" | "metadata");
+        let active = matches!(
+            op,
+            "execute" | "fetch" | "metadata" | "apply" | "call" | "call_fetch"
+        );
         if active {
             self.active.store(id, Ordering::Release);
         }
@@ -690,6 +693,117 @@ impl Session {
             json!({"page_rows":options.page_rows,"row_limit":options.row_limit,"fetch_size":options.fetch_size,"query_timeout_ms":duration_ms(options.query_timeout)?,"max_cell_bytes":options.max_cell_bytes,"max_page_bytes":options.max_page_bytes}),
         )
     }
+    /// Connect and verify the requested mode before returning an executable session.
+    pub fn connect_with_mode(
+        runtime: RuntimeConfig,
+        driver: DriverConfig,
+        options: ConnectOptions,
+        mode: TransactionMode,
+    ) -> Result<Self> {
+        let mut session = Self::connect(runtime, driver, options)?;
+        let auto = match mode {
+            TransactionMode::AutoCommit => true,
+            TransactionMode::Manual => false,
+            TransactionMode::ManualWhenSupported => match session.capabilities.transactions {
+                Support::Supported => false,
+                Support::Unsupported => true,
+                Support::Unknown => {
+                    return Err(session.shared.failure(
+                        ErrorKind::Unsupported,
+                        "transaction support is unknown; requested mode cannot be verified",
+                        true,
+                    ));
+                }
+            },
+        };
+        session.set_auto_commit(auto)?;
+        let expected = if auto {
+            TransactionState::AutoCommit
+        } else {
+            TransactionState::ManualIdle
+        };
+        if session.state().transaction != expected {
+            return Err(session.shared.failure(
+                ErrorKind::UnknownOutcome,
+                "initial transaction mode could not be verified",
+                false,
+            ));
+        }
+        Ok(session)
+    }
+    /// Driver-reported capability, not a claim of version-specific test coverage.
+    pub fn worksheet_capabilities(&mut self) -> Result<WorksheetCapabilities> {
+        let response =
+            self.shared
+                .request("worksheet_capabilities", json!({}), self.shared.timeout)?;
+        serde_json::from_value(response).map_err(|_| {
+            self.shared
+                .failure(ErrorKind::Protocol, "invalid worksheet capabilities", false)
+        })
+    }
+    /// Atomically apply typed updates within this manual transaction, without committing.
+    /// A conflict is returned only after successful rollback to the internal savepoint.
+    pub fn apply_updates(
+        &mut self,
+        updates: &[TypedUpdate],
+        options: ExecuteOptions,
+    ) -> Result<ApplyOutcome> {
+        if self.active_result.is_some() {
+            return Err(self.shared.failure(
+                ErrorKind::Busy,
+                "close active results before Apply",
+                true,
+            ));
+        }
+        if !matches!(
+            self.state().transaction,
+            TransactionState::ManualIdle | TransactionState::ManualActive
+        ) {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "Apply requires a healthy manual transaction",
+                true,
+            ));
+        }
+        if updates.is_empty() || updates.len() > 1000 {
+            return Err(self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "Apply requires 1..1000 updates",
+                true,
+            ));
+        }
+        let mut counter = BudgetWriter::new(self.max_frame.saturating_sub(4096), false);
+        serde_json::to_writer(&mut counter, updates).map_err(|_| {
+            self.shared.failure(
+                ErrorKind::InvalidArgument,
+                "Apply exceeds request budget",
+                true,
+            )
+        })?;
+        for update in updates {
+            validate_update(&update.sql, self.dialect)?;
+            for (i, p) in update.parameters.iter().enumerate() {
+                if p.index != i as u32 + 1 {
+                    return Err(self.shared.failure(
+                        ErrorKind::InvalidArgument,
+                        "parameters must be contiguous and 1-based",
+                        true,
+                    ));
+                }
+            }
+        }
+        let mut body = self.options(&options)?;
+        body["updates"] = serde_json::to_value(updates).map_err(|_| {
+            self.shared
+                .failure(ErrorKind::InvalidArgument, "invalid Apply values", true)
+        })?;
+        let budget = query_request_budget(self.dialect, self.shared.timeout, options.query_timeout);
+        let response = self.shared.request("apply", body, budget)?;
+        serde_json::from_value(response).map_err(|_| {
+            self.shared
+                .failure(ErrorKind::Protocol, "invalid Apply outcome", false)
+        })
+    }
     pub fn execute(
         &mut self,
         sql: &str,
@@ -1095,6 +1209,12 @@ pub fn validate_statement(sql: &str, selected: SqlDialect) -> Result<()> {
     validate_effect(sql, selected).map(|_| ())
 }
 fn validate_effect(sql: &str, selected: SqlDialect) -> Result<bool> {
+    validate_sql(sql, selected, false)
+}
+fn validate_update(sql: &str, selected: SqlDialect) -> Result<bool> {
+    validate_sql(sql, selected, true)
+}
+fn validate_sql(sql: &str, selected: SqlDialect, update_only: bool) -> Result<bool> {
     use sqlparser::ast::Statement;
     if sql.len() > 8 * 1024 * 1024 {
         return Err(Error::new(
@@ -1144,6 +1264,12 @@ fn validate_effect(sql: &str, selected: SqlDialect) -> Result<bool> {
         return Err(Error::new(
             ErrorKind::InvalidArgument,
             "exactly one SQL statement is required",
+        ));
+    }
+    if update_only && !matches!(&statements[0], Statement::Update { .. }) {
+        return Err(Error::new(
+            ErrorKind::InvalidArgument,
+            "Apply accepts exactly one UPDATE per item",
         ));
     }
     if matches!(
