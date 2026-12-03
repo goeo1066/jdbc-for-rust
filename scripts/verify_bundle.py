@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from package_runtime import inventory, JVM_ENV
+from package_runtime import inventory, JVM_ENV, verify_macos_bundle_permissions
 
 
 def verify(source, environment=None):
@@ -15,6 +15,7 @@ def verify(source, environment=None):
     manifest = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))
     if inventory(source) != manifest['files_sha256']:
         raise RuntimeError('Bundle file inventory mismatch (missing, changed, or unexpected files)')
+    permissions = verify_macos_bundle_permissions(source)
     suffix = '.exe' if os.name == 'nt' else ''
     with tempfile.TemporaryDirectory(prefix='jdbc-package-') as temporary:
         scratch = Path(temporary)
@@ -66,7 +67,7 @@ def verify(source, environment=None):
             raise RuntimeError(f'Packaged Rust JDBC smoke failed (exit {result.returncode}); credentials/driver diagnostics withheld')
         if marker.exists():
             raise RuntimeError('Package attempted to invoke system Java')
-        return {'inventory': 'pass', 'relocated_path_with_spaces': 'pass', 'unicode_runtime_path': unicode_runtime, 'empty_cwd': 'pass', 'without_system_java': 'pass', 'rust_jdbc_select_one': 'pass', 'target': manifest['target'], 'version': manifest['version'], 'source_commit': manifest['source_commit'], 'java_version': manifest['java_version'], 'clean_machine_test': 'not_run', 'signing': manifest['signing']}
+        return {'inventory': 'pass', 'shared_install_permissions': permissions, 'relocated_path_with_spaces': 'pass', 'unicode_runtime_path': unicode_runtime, 'empty_cwd': 'pass', 'without_system_java': 'pass', 'rust_jdbc_select_one': 'pass', 'target': manifest['target'], 'version': manifest['version'], 'source_commit': manifest['source_commit'], 'java_version': manifest['java_version'], 'clean_machine_test': 'not_run', 'signing': manifest['signing']}
 
 
 if __name__ == '__main__':
